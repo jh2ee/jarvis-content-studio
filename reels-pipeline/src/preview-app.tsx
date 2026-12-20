@@ -5,13 +5,7 @@ import {Reel} from './Reel';
 import {FPS, totalFrames, ReelProps} from './types';
 
 const PROJECTS = [
-  {label: 'RAM v6 (@example-ai)', url: '../examples/ram-v6.json'},
-  {label: '연금 v6 (@example-money)', url: '../examples/pension-v6.json'},
-  {label: 'RAM v7 (보이스)', url: '../examples/ram-v7.json'},
-  {label: '연금 v7 (보이스)', url: '../examples/pension-v7.json'},
-  {label: '그리드 데모', url: '../examples/grid-demo.json'},
-  {label: 'S4 검증 (그리드+다음 컷, 보이스)', url: '../examples/verify-s4.json'},
-  {label: '그리드 문법 (breakdown/fit/flash/release)', url: '../examples/grid-grammar.json'},
+  {label: 'Demo (@example)', url: '../examples/demo.json'},
 ];
 const GRID_MODES = ['crop-to-grid', 'fit-to-grid', 'crop-flash', 'flash-release'];
 const TRANS = ['whip', 'zoom-punch', 'flash', 'glitch', 'slide'];
