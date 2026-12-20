@@ -1,4 +1,6 @@
 import base64
+import os
+import sys
 from http.server import ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
@@ -12,6 +14,8 @@ from urllib.request import Request
 from PIL import Image
 from studio import server
 from studio.studioctl import StudioClient
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 class AgentToolsTest(unittest.TestCase):
@@ -140,3 +144,41 @@ class AgentToolsTest(unittest.TestCase):
         ], self.reels, self.cards)
         self.assertNotIn("visual_inspection", deck["slides"][1])
         self.assertEqual(deck["slides"][2]["headline"], ["new"])
+
+    def test_added_cards_match_renderer_schema(self):
+        # New cards must be editable drafts in the renderer schema, with
+        # placeholders instead of invented figures/evidence.
+        from studio import agent_edit
+        sys.path.insert(0, os.path.join(ROOT, "framework-v3", "src"))
+        import render as card_render
+        for row_type in ("compare", "calc", "steps", "check"):
+            deck = {"account": "ai.tool.zip", "caption": "c", "slides": [
+                {"type": "check", "title": ["h"], "items": []}]}
+            agent_edit.apply_edits(deck, "card", [
+                {"op": "add", "item": {"headline": "새 장", "body": "첫째\n둘째",
+                                       "type": row_type}},
+            ], self.reels, self.cards)
+            slide = deck["slides"][1]
+            for field in card_render.REQUIRED[row_type]:
+                self.assertIn(field, slide, (row_type, field))
+            self.assertEqual(slide["title"], ["새 장"])
+            self.assertEqual(slide["evidence_source"], "출처 확인 필요")
+            self.assertEqual(slide["checked_at"], "")
+            errors, _ = card_render.validate(
+                {"account": "ai.tool.zip", "caption": "c",
+                 "slides": [slide]}, self.cards)
+            self.assertFalse([e for e in errors
+                              if "missing required field" in e], errors)
+            if row_type in ("steps", "check"):
+                self.assertEqual([i["title"] for i in slide["items"]],
+                                 ["첫째", "둘째"])
+            if row_type == "calc":
+                self.assertEqual(slide["result"], "확인 필요")
+                self.assertEqual(slide["bars"][0]["display"], "확인 필요")
+        # Headline edits keep the renderer title in sync.
+        deck = {"slides": [{"type": "steps", "headline": ["old"],
+                            "title": ["old"], "items": []}]}
+        agent_edit.apply_edits(deck, "card",
+                               [{"index": 0, "headline": "new"}],
+                               self.reels, self.cards)
+        self.assertEqual(deck["slides"][0]["title"], ["new"])

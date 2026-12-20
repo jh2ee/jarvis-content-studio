@@ -135,7 +135,38 @@ def _new_row(kind, item):
     row_type = item.get("type", "check")
     if row_type not in CARD_TYPES:
         raise ValueError("새 페이지 유형은 compare·calc·steps·check 중 하나여야 합니다.")
-    return {"type": row_type, "headline": headline.splitlines(), "body": body}
+    # A new card is an editable draft in the renderer's schema, not a memo:
+    # fill every required field, but only with explicit "확인 필요"
+    # placeholders. No numbers, verdicts or evidence are invented; the
+    # image/source gates keep it unrenderable until a human/agent supplies
+    # a real subject image and checked sources.
+    title = headline.splitlines()
+    lines = [line.strip() for line in body.splitlines() if line.strip()][:6]
+    row = {"type": row_type, "headline": title, "title": title, "body": body,
+           "image": "", "claim_keywords": [],
+           "evidence_source": "출처 확인 필요", "checked_at": "",
+           "asset_kind": "캡처슬롯"}
+    if row_type in ("steps", "check"):
+        items = [{"title": line, "sub": ""} for line in lines]
+        while len(items) < 2:
+            items.append({"title": "확인 필요", "sub": "조건·근거 입력 필요"})
+        if row_type == "check":
+            for it in items:
+                it["mark"] = "warn" if it["title"] == "확인 필요" else "check"
+        row["items"] = items
+        row["note"] = "" if lines else "항목 입력 필요"
+    elif row_type == "compare":
+        row["left"] = {"label": "A안", "value": "확인 필요",
+                       "rows": lines[:3] or ["기준 확인 필요"]}
+        row["right"] = {"label": "B안", "value": "확인 필요",
+                        "rows": ["기준 확인 필요"]}
+        row["verdict"] = "비교 기준 확인 필요"
+    else:  # calc: bar value is a scale placeholder, never a claimed figure
+        row["formula"] = "숫자 입력 필요"
+        row["result"] = "확인 필요"
+        row["bars"] = [{"label": "기준", "value": 1, "display": "확인 필요"}]
+        row["note"] = "확인 전 수치 아님 — 조건과 함께 입력 필요"
+    return row
 
 
 def structural_edit(edit, kind, rows):
@@ -201,6 +232,8 @@ def apply_edits(doc, kind, edits, reels, project_folder):
             if not isinstance(val, str) or len(val) > 600 or not val.strip():
                 raise ValueError("편집 문구는 1~600자로 입력하세요.")
             row[key] = val.splitlines() if key == "headline" else val
+            if key == "headline" and kind == "card" and row.get("type") in CARD_TYPES:
+                row["title"] = row[key]
             if kind == "card":
                 row.pop("visual_inspection", None)
                 row.pop("checked_at", None)

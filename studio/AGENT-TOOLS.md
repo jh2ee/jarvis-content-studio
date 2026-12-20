@@ -49,7 +49,10 @@ stays with that agent. No API key or user credential is stored in Studio.
   to append; card items are `headline`/`body`/`type`), `{"op":"delete","index":1}`,
   `{"op":"move","from":2,"to":0}`, `{"op":"duplicate","index":1}`. A duplicate
   drops voice/word alignment and visual-inspection proof from the copy, new
-  rows cannot carry images, voice, or evidence claims, and the last remaining
+  card rows are created in the renderer schema (`title`/`items`,
+  `left`/`right`/`verdict`, or `formula`/`result`/`bars`) with explicit
+  확인 필요 placeholders — no invented figures — and cannot carry images,
+  voice, or evidence claims, and the last remaining
   scene/slide cannot be deleted. The CLI takes the same edit list from a JSON
   file: `python -m studio.studioctl edit reel <name> <revision> edits.json`.
 - `validate_project`, `render_project`, `job_status` validate and export saved
