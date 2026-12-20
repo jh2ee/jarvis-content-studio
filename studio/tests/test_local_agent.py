@@ -61,14 +61,15 @@ class LocalAgentTest(unittest.TestCase):
         scene = payload['doc']['scenes'][0]
         self.assertEqual(scene['caption'], '직접 확인한 예시입니다.')
         self.assertEqual(scene['dur'], 3)
-        self.assertIn('출처 확인 필요', scene['source'])
+        self.assertEqual(scene['source'], '')
         self.assertFalse(payload['doc']['cta_material_ready'])
 
     def test_card_keeps_render_structure(self):
         code, payload = self.post('카드뉴스', kind='card')
         self.assertEqual(code, 200)
         slides = payload['doc']['slides']
-        self.assertEqual(slides[0]['headline'][0], '제목')
+        self.assertEqual(slides[0]['headline'][0], '*제목*')
+        self.assertEqual(payload['doc']['account'], 'account-ai')
         self.assertEqual(slides[1]['verdict'], '직접 확인한 예시입니다.')
         self.assertEqual(slides[0]['image'], '')
 

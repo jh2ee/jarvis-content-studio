@@ -181,14 +181,16 @@ function render(){
     :`장면 ${idx+1} / ${items().length} · ${(it.dur||0).toFixed(1)}초`;
   renderCanvas();renderPanel();renderProps();renderFoot();
 }
-function posStyle(p){return p?`transform:translate(${p.x||0}px,${p.y||0}px)`:"";}
+function posStyle(p){return p?`transform:translate(${Number(p.x)||0}px,${Number(p.y)||0}px)`:"";}
+function cardHeading(it){return (it.headline||it.title||[]).map(esc).join('<br>')
+  .replace(/\*([^*]+)\*/g,'<span style="color:var(--acc)">$1</span>');}
 function renderCanvas(){
   const it=cur(),cv=$('#canvas');
   if(kind==='card'){
     const set=cardSets.find(c=>c.slug===proj);
     cv.style.aspectRatio='4/5';cv.style.height='min(58vh,620px)';
-    const head=(it.headline||it.title||[]).join('<br>').replace(/\*([^*]+)\*/g,'<span style="color:var(--acc)">$1</span>');
-    const img=set&&set.slides[idx]?`<img src="${set.slides[idx]}" alt="">`
+    const head=cardHeading(it);
+    const img=set&&set.slides[idx]?`<img src="${esc(set.slides[idx])}" alt="">`
       :'<div style="position:absolute;inset:0;background:linear-gradient(160deg,#243447,#101820);display:flex;align-items:center;justify-content:center;color:var(--mut);font-size:13px;padding:20px;text-align:center">이미지 슬롯 비어 있음<br>실제 캡처/사진 경로를 채워줘</div>';
     cv.innerHTML=`${img}
       ${draftPreview?`<div class="overlay"><div style="font-size:10px;color:var(--acc);font-weight:800">초안 프리뷰 (편집 즉시 반영)</div>
@@ -264,7 +266,7 @@ function renderPanel(){
   }else if(tab==='pages'){
     p.innerHTML=`<h3>${kind==='card'?'페이지':'장면'}</h3>`+items().map((s,i)=>{
       const set=cardSets.find(c=>c.slug===proj);
-      const thumb=kind==='card'?(set&&set.slides[i]?`<img src="${set.slides[i]}">`:''):(s.poster?`<img src="${esc(s.poster)}">`:'');
+      const thumb=kind==='card'?(set&&set.slides[i]?`<img src="${esc(set.slides[i])}">`:''):(s.poster?`<img src="${esc(s.poster)}">`:'');
       const title=kind==='card'?(s.headline||s.title||[s.type]).join(' '):(s.caption||s.type);
       const meta=kind==='card'?s.type:`${s.type} · ${(s.dur||0).toFixed(1)}초 · ${s.transition||''}`;
       return `<div class="item ${i===idx?'on':''}" onclick="idx=${i};render()">${thumb}
@@ -409,15 +411,18 @@ function renderProps(){
       +(it.hook?field('후크 문구 (줄바꿈=줄)',(it.hook.lines||[]).join('\n'),
         `cur().hook.lines=this.value.split('\\n');renderCanvas()`,1):'')
       +`<label>컷 전환</label><select onchange="setTrans(this.value)">
-        ${[...new Set([it.transition,...TRANSITIONS].filter(Boolean))].map(t=>`<option ${it.transition===t?'selected':''}>${t}</option>`).join('')}</select>`
+        ${[...new Set([it.transition,...TRANSITIONS].filter(Boolean))].map(t=>`<option ${it.transition===t?'selected':''}>${esc(t)}</option>`).join('')}</select>`
       +field('장면 길이(초)',it.dur||'',`cur().dur=parseFloat(this.value)||cur().dur;renderFoot()`)
       +field('출처',it.source||'',`cur().source=this.value`,1)
+      +(it.visual_brief?field('화면 계획',it.visual_brief,`cur().visual_brief=this.value`,1):'')
+      +(it.cta?`<label><input type="checkbox" ${doc.cta_material_ready?'checked':''}
+        onchange="snap();doc.cta_material_ready=this.checked"> CTA 자료 확인 및 준비 완료</label>`:'')
       +`<label>게시 캡션</label><textarea onfocus="snap()" oninput="doc.post_caption=this.value">${esc(doc.post_caption||'')}</textarea>`;
   }
 }
 function refreshDraft(){if(kind!=='card'||!draftPreview)return;const it=cur();
   const h=document.querySelector('.canvas .hook'),c=document.querySelector('.canvas .cap');
-  if(h)h.innerHTML=(it.headline||it.title||[]).join('<br>').replace(/\*([^*]+)\*/g,'<span style="color:var(--acc)">$1</span>');
+  if(h)h.innerHTML=cardHeading(it);
   if(c)c.textContent=it.body||it.note||'';}
 function selectLayer(k){selLayer=k;tab='layers';render();msg('레이어 선택: '+k);}
 function renderCanvasCap(){const c=document.querySelector('.canvas .cap');if(c)c.textContent=cur().caption||'';}
@@ -454,7 +459,7 @@ function renderFoot(){
       <span>${items().length}장 · 1080×1350</span></div>
     <div class="strip">${items().map((s,i)=>
       `<div class="page ${i===idx?'on':''}" data-i="${i}" onclick="idx=${i};render()">
-       ${set&&set.slides[i]?`<img src="${set.slides[i]}">`:`<div class="ph">${esc(s.type)}</div>`}
+       ${set&&set.slides[i]?`<img src="${esc(set.slides[i])}">`:`<div class="ph">${esc(s.type)}</div>`}
        <span>${i+1}</span></div>`).join('')}</div>`;
   }else{
     const total=items().reduce((a,s)=>a+(s.dur||0),0);

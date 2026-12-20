@@ -85,15 +85,28 @@ def merge_draft(draft, result):
         slot["visual_brief"] = row["visual"]
         if reel:
             slot.update(caption=caption, voice_text=row["voice"], dur=row["duration"])
-            if "hook" in slot:
-                slot["hook"]["lines"] = [head, caption]
-            if "counter" in slot:
-                # A draft is not evidence for a number.
-                slot["counter"].update(value="확인 필요", sub=caption)
+            typ = slot["type"]
+            slot["source"] = None if typ == "cta" else ""
+            slot["emphasis"] = []
+            if typ == "hook":
+                slot["hook"] = {"lines": [head, caption], "keyword": "",
+                                "badge": doc["account"]}
+            elif typ == "warning":
+                slot["warning"] = {"title": head, "items": [caption]}
+            elif typ == "cta":
+                slot["cta"] = {**slot.get("cta", {}), "promise": caption}
+            else:
+                # No fabricated numbers/media just to make a chart, counter or
+                # capture scene renderable. Keep the original template and show a text slot.
+                slot.pop("counter", None)
+                slot.update(type="studio-note", planned_type=typ,
+                            hook={"lines": [head, caption], "keyword": "",
+                                  "sub": row["visual"]})
         else:
             typ = slot["type"]
             if typ == "cover_photo":
-                slot["headline"] = [head, caption]
+                slot["headline"] = ["*" + head.replace("*", "") + "*", caption.replace("*", "")]
+                slot["allow_no_number"] = True
             elif typ == "compare":
                 slot.update(title=[head], verdict=caption)
             elif typ == "calc":
@@ -105,8 +118,13 @@ def merge_draft(draft, result):
                 slot["post"] = caption
     doc["post_caption" if reel else "caption"] = post
     if reel:
+        doc["theme"] = {"bg":"#0B0F0C", "accent":"#B6F09C", "accent2":"#FFD60A",
+                        "danger":"#FF453A", "fg":"#FFFFFF"}
         doc["hook_variants"] = [rows[0]["heading"]]
         doc["cta_material_ready"] = False
+    else:
+        doc["account"] = {"example-ai":"account-ai", "example-money":"account-finance",
+                          "example-popup":"account-popup"}.get(doc["account"], doc["account"])
     notes = ["Codex CLI로 주제에 맞는 문구·화면 지시를 생성했습니다.",
              "출처·실제 자산·CTA 자료는 미확인입니다. 편집 후 검증하세요."]
     notes.extend(f"{i}번 화면: {row['visual']}" for i, row in enumerate(rows, 1))
