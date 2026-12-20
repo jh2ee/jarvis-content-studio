@@ -127,9 +127,11 @@ def queue_job(name, action, output=None):
     def work():
         try:
             status, log = action()
-            JOBS[jid].update(status=status, log=log[-4000:])
+            result = {"status": status, "log": log[-4000:]}
             if status == "done" and output:
-                JOBS[jid]["output"] = output
+                result["output"] = output
+            with LOCK:
+                JOBS[jid] = {**JOBS[jid], **result}
         except Exception as e:
             JOBS[jid].update(status="failed", log=str(e)[-4000:])
     threading.Thread(target=work, daemon=True).start()
@@ -400,7 +402,9 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({"error": "not found"}, 404)
             return self.send_json({"path": rel, "text": open(p).read()})
         if path == "/api/jobs":
-            return self.send_json(sorted(JOBS.values(), key=lambda j: -int(j["id"])))
+            with LOCK:
+                snapshot = sorted(JOBS.values(), key=lambda j: -int(j["id"]))
+            return self.send_json(snapshot)
         for prefix, base in MOUNTS.items():
             if path.startswith(prefix):
                 return self.send_file(safe_join(base, path[len(prefix):]))

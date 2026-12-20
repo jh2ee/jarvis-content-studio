@@ -14,7 +14,7 @@ import warnings
 IMAGE_BYTES = 8 * 1024 * 1024
 REVISION = re.compile(r"[a-f0-9]{64}")
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,59}")
-TRANSITIONS = {"hardcut", "whip", "zoom-punch", "flash", "glitch", "slide", "cut", "none"}
+TRANSITIONS = {"hardcut", "hard-cut", "dissolve", "whip", "zoom-punch", "flash", "glitch", "slide", "cut", "none"}
 
 
 def revision(text):

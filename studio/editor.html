@@ -94,7 +94,7 @@ function snap(){history.push(JSON.stringify(doc));if(history.length>80)history.s
 let autosaveTimer=null;
 function setDirty(v){dirty=v;
   if(v){clearTimeout(autosaveTimer);autosaveTimer=setTimeout(()=>{
-    try{localStorage.setItem('studio-autosave',JSON.stringify({kind,proj,doc,at:Date.now()}));}catch(e){}
+    try{localStorage.setItem('studio-autosave',JSON.stringify({kind,proj,doc,revision:currentRevision,at:Date.now()}));}catch(e){}
   },3000);}document.title=(v?'● ':'')+'통합 에디터 — 에이전트 초안 + 수동 편집';const b=$('#save');if(b)b.textContent=v?'저장 ●':'저장';}
 addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='';}});
 function undo(){if(!history.length){msg('되돌릴 게 없어');return;}future.push(JSON.stringify(doc));doc=JSON.parse(history.pop());idx=Math.min(idx,items().length-1);setDirty(true);render();msg('실행 취소됨 (Ctrl+Shift+Z 다시 실행)');}
@@ -132,7 +132,7 @@ async function init(){
   $('#validate').onclick=validate; $('#export').onclick=exportRender;
   try{const as=JSON.parse(localStorage.getItem('studio-autosave')||'null');
     if(as&&Date.now()-as.at<86400000&&confirm('자동저장된 미저장 편집이 있어 ('+as.proj+', '+new Date(as.at).toLocaleTimeString()+'). 복구할까?')){
-      kind=as.kind;proj=as.proj;doc=as.doc;idx=0;history=[];future=[];
+      kind=as.kind;proj=as.proj;doc=as.doc;currentRevision=as.revision||null;idx=0;history=[];future=[];
       $('#mode').textContent=kind==='card'?'카드뉴스 · 페이지':'릴스 · 타임라인';
       setDirty(true);render();msg('자동저장본 복구됨 — 저장 버튼으로 확정해');return;
     }}catch(e){}
@@ -196,6 +196,7 @@ function renderCanvas(){
       :set&&set.slides[idx]?`<img src="${esc(set.slides[idx])}" alt="">`
       :'<div style="position:absolute;inset:0;background:linear-gradient(160deg,#243447,#101820);display:flex;align-items:center;justify-content:center;color:var(--mut);font-size:13px;padding:20px;text-align:center">이미지 슬롯 비어 있음<br>실제 캡처/사진 경로를 채워줘</div>';
     cv.innerHTML=`${img}
+      ${localAsset?'<div class="badge">AI 생성 이미지</div>':''}
       ${draftPreview?`<div class="overlay"><div style="font-size:10px;color:var(--acc);font-weight:800">초안 프리뷰 (편집 즉시 반영)</div>
         <div class="hook" data-drag="headline_pos" style="font-size:clamp(20px,3vw,34px);${posStyle(it.headline_pos)}">${head}</div>
         ${(it.body||it.note)?`<div class="cap" data-drag="body_pos" style="${posStyle(it.body_pos)}">${esc(it.body||it.note)}</div>`:''}</div>`
@@ -205,7 +206,7 @@ function renderCanvas(){
     cv.style.aspectRatio='9/16';cv.style.height='min(60vh,640px)';
     const hook=it.hook?.lines?.join('<br>')||'';
     cv.innerHTML=`${(it.media?.src?.startsWith('studio-assets/')||it.poster)?`<img src="${esc(it.media?.src?.startsWith('studio-assets/')?'/reels/public/'+it.media.src:it.poster)}" alt="">`:'<div style="position:absolute;inset:0;background:linear-gradient(160deg,#243447,#101820)"></div>'}
-      ${it.hook?.badge?`<div class="badge">${esc(it.hook.badge)}</div>`:''}
+      ${it.media?.kind==='generated'?'<div class="badge">AI 생성 이미지</div>':it.hook?.badge?`<div class="badge">${esc(it.hook.badge)}</div>`:''}
       <div class="overlay">${hook?`<div class="hook" data-drag="hook_pos" style="${posStyle(it.hook_pos)}">${esc(hook).replace(/&lt;br&gt;/g,'<br>')}</div>`:''}
       <div class="cap" data-drag="caption_pos" style="${posStyle(it.caption_pos)}">${esc(it.caption||'')}</div></div>
       ${safe?'<div class="safe"></div>':''}`;
@@ -502,7 +503,7 @@ function togglePlay(){
   },100)};
 }
 async function save(){
-  if(proj.startsWith('(')){msg('에이전트 초안은 먼저 새 이름으로 저장해');return false;}
+  if(proj.startsWith('(')||!currentRevision){msg('이 초안은 원본 버전이 확인되지 않습니다. 새 이름으로 저장하세요.');return false;}
   const url=kind==='card'?`/api/cards/${proj}/manuscript`:`/api/reels/${proj}/manuscript`;
   const r=await api(url,{method:'PUT',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({text:JSON.stringify(doc,null,2),revision:currentRevision})});
