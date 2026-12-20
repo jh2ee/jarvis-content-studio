@@ -55,12 +55,13 @@ footer{border-top:1px solid var(--line);background:var(--panel);padding:10px 14p
 .blk .grip{position:absolute;right:0;top:0;bottom:0;width:12px;cursor:ew-resize;border-right:3px solid rgba(0,217,192,.45);border-radius:8px}
 .ruler{font-size:10px;color:var(--mut);display:flex;justify-content:space-between;margin-bottom:5px;gap:8px;flex-wrap:wrap}
 .ruler .tools button{padding:4px 8px;font-size:11px}
-@media(max-width:1050px){main{grid-template-columns:56px 1fr 260px}.panel{display:none}}
+@media(max-width:1050px){main{grid-template-columns:56px minmax(200px,270px) minmax(0,1fr);overflow:auto}.rail{grid-row:1/3}.panel{max-height:60vh}.props{grid-column:2/-1;max-height:35vh;overflow:auto}}
+@media(max-width:660px){main{grid-template-columns:48px minmax(0,1fr);overflow:auto}.rail{grid-row:1/3}.stage{grid-column:2}.panel{max-height:45vh}.rail button{width:44px}}
 </style></head><body>
 <header>
   <b>✂️ 통합 에디터</b><span class="mode" id="mode">카드뉴스 · 페이지</span>
   <select id="project"></select>
-  <button class="agent" onclick="tab='agent';render()">🤖 에이전트 초안</button>
+  <button class="agent" onclick="tab='agent';render()">🤖 로컬 에이전트</button>
   <button id="save">저장</button><button id="saveAs">새 이름으로 저장</button>
   <button id="validate">검증</button>
   <button id="export" class="acc">내보내기(렌더)</button>
@@ -221,11 +222,11 @@ function renderPanel(){
   const p=$('#panel'),it=cur();
   if(tab==='agent'){
     p.innerHTML=`<h3>처음이면 이 순서대로</h3>
-    <p class="note">1️⃣ 아래에서 종류·계정·주제 입력 → 🤖 초안 만들기<br>
+    <p class="note">1️⃣ 종류·계정·주제 입력 → 로컬 Codex 실행<br>
     2️⃣ 타임라인/페이지에서 드래그·클릭으로 수동 편집 (Ctrl+Z 되돌리기)<br>
     3️⃣ 출처·실제 캡처·CTA 자료 채우기 (비어 있으면 검증이 막아줘)<br>
     4️⃣ 새 이름으로 저장 → 검증 → 내보내기(렌더, -14 LUFS 자동 정규화)</p>
-    <h3 style="margin-top:16px">에이전트 초안 — 한 페이지에서 생성 후 바로 수동 편집</h3>
+    <h3 style="margin-top:16px">로컬 Codex → 편집 가능한 초안</h3>
     <div class="agentbox">
       <label>종류</label><select id="ag-kind">
         <option value="reel" ${kind==='reel'?'selected':''}>릴스 (타임라인)</option>
@@ -239,12 +240,13 @@ function renderPanel(){
       <label>구조 시퀀스 (릴스)</label><select id="ag-seq">
         ${SEQS.map(s=>`<option ${doc.sequence===s?'selected':''}>${s}</option>`).join('')}</select>
       <div style="margin-top:12px;display:flex;gap:8px">
-        <button class="agent" style="flex:1" onclick="agentDraft()">🤖 템플릿 초안 만들기</button>
+        <button id="run-local" class="agent" style="flex:1" onclick="agentDraft(false,true)" ${localBusy?'disabled':''}>${localBusy?'Codex 실행 중…':'▶ 로컬 Codex 실행'}</button>
+        <button onclick="agentDraft()">템플릿만 사용</button>
         <button onclick="agentDraft(true)">현재 원고에 논의만 반영</button>
       </div>
-      <p class="note" style="margin-top:10px">생성은 템플릿 시퀀스·편집 규칙·논의 결정을 적용하는 <b>로컬 규칙 기반 초안</b>이야.
-      CapCut EditPilot처럼 프롬프트로 첫 편집본을 만들고, 같은 화면 타임라인에서 손으로 다듬는 흐름.
-      출처·실제 캡처·CTA 자료는 게이트가 막으니 직접 채워야 해.</p>
+      <p class="note" style="margin-top:10px">Codex는 이 컴퓨터에 설치·로그인된 CLI로 실행됩니다. 입력한 텍스트가 모델에 전송됩니다.
+      미디어 파일은 첨부하지 않으며 편집용 문구와 장면 계획을 반환합니다. 출처·미디어·CTA 자료는 확인 후 직접 추가하세요.
+      템플릿만 사용하면 모델은 호출하지 않습니다.</p>
       ${agentNotes.length?`<p class="note"><b>적용된 메모</b><br>${agentNotes.map(esc).join('<br>')}</p>`:''}
     </div>
     <h3>선택 장면 에이전트 액션</h3>
@@ -295,24 +297,47 @@ function renderPanel(){
         `<button onclick="addSfx('${s}')">+ ${s}</button>`).join('')}</div>`:''}`;
   }
 }
-async function agentDraft(keepDoc){
+let localBusy=false;
+async function agentDraft(keepDoc,local=false){
+  if(localBusy)return;
   const body={kind:$('#ag-kind').value,account:$('#ag-account').value,
     topic:$('#ag-topic').value,requirements:$('#ag-req').value,
     discussion:$('#ag-disc').value,sequence:$('#ag-seq').value};
   if(!body.topic.trim()){msg('주제를 먼저 적어줘');return;}
-  const r=await api('/api/agent/draft',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify(body)});
-  snap();
-  if(keepDoc && r.kind===kind){
-    doc.discussion=body.discussion;doc.requirements=body.requirements;
-    doc.agent_notes=r.notes;agentNotes=r.notes;
-    msg('논의 결과만 현재 원고에 반영했어 — 장면은 그대로, 수동 편집 계속 가능');
-  }else{
-    kind=r.kind;doc=r.doc;idx=0;agentNotes=r.notes;
-    proj='(에이전트 초안)';$('#mode').textContent=kind==='card'?'카드뉴스 · 페이지':'릴스 · 타임라인';
-    msg('템플릿 초안 생성됨 — 적용 규칙은 왼쪽 메모, 출처·CTA 자료는 검증 차단 사유라 직접 채워야 해');
+  if(local && dirty && !confirm('저장하지 않은 편집이 있습니다. 새 초안을 열까요?'))return;
+  const original=doc, originalText=JSON.stringify(doc), originalProject=proj;
+  if(local){
+    localBusy=true;
+    const button=$('#run-local');if(button){button.disabled=true;button.textContent='Codex 실행 중…';}
+    msg('로컬 Codex가 초안을 만드는 중…');
   }
-  render();
+  try{
+    const r=await api(local?'/api/agent/local-draft':'/api/agent/draft',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(r.error){msg(r.error);return;}
+    if(local && (doc!==original || proj!==originalProject || JSON.stringify(doc)!==originalText)){
+      msg('작업 중 원고가 변경되어 덮어쓰지 않았습니다. 현재 편집을 저장한 뒤 다시 실행하세요.');return;
+    }
+    if(keepDoc && r.kind===kind){
+      snap();doc.discussion=body.discussion;doc.requirements=body.requirements;
+      doc.agent_notes=r.notes;agentNotes=r.notes;
+      msg('논의 결과만 현재 원고에 반영했어 — 장면은 그대로, 수동 편집 계속 가능');
+    }else{
+      stopPlay();kind=r.kind;doc=r.doc;idx=0;selLayer=null;history=[];future=[];
+      agentNotes=r.notes;proj=local?'(Codex CLI 초안)':'(템플릿 초안)';
+      setDirty(true);draftPreview=true;
+      $('#mode').textContent=kind==='card'?'카드뉴스 · 페이지':'릴스 · 타임라인';
+      msg(local?'Codex 초안이 열렸습니다. 새 이름으로 저장하고 출처·미디어를 확인하세요.'
+        :'템플릿 초안 생성됨 — 출처·CTA 자료를 직접 채워야 해');
+    }
+    render();
+  }catch(e){msg('스튜디오 연결을 확인하고 다시 시도해 주세요.');}
+  finally{
+    if(local){
+      localBusy=false;
+      const button=$('#run-local');if(button){button.disabled=false;button.textContent='▶ 로컬 Codex 실행';}
+    }
+  }
 }
 function quickAction(a){
   const it=cur();snap();

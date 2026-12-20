@@ -11,6 +11,11 @@ from importlib.util import find_spec
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
+if __package__:
+    from . import local_agent
+else:
+    import local_agent
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 AGENT = os.path.dirname(ROOT)
 CARDS = os.path.join(AGENT, "framework-v3")
@@ -187,7 +192,8 @@ def agent_draft(body):
     tpl = {}
     tp = os.path.join(REELS, "templates", "templates.json")
     if os.path.exists(tp):
-        tpl = json.load(open(tp))
+        with open(tp, encoding="utf-8") as f:
+            tpl = json.load(f)
     seq = tpl.get("sequences", {}).get(seq_name) or \
         ["hook-loss", "evidence-capture", "chart-limit", "warning-check", "cta-keyword"]
     if short and len(seq) > 5:
@@ -302,6 +308,8 @@ class H(BaseHTTPRequestHandler):
             return self.send_file(os.path.join(ROOT, "index.html"))
         if path == "/editor":
             return self.send_file(os.path.join(ROOT, "editor.html"))
+        if path == "/api/agent/local-status":
+            return self.send_json({"cli_found": local_agent.available()})
         if path == "/api/health":
             return self.send_json({"ok": True,
                 "align_available": find_spec("faster_whisper") is not None,
@@ -379,6 +387,25 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = unquote(urlparse(self.path).path)
+        if path == "/api/agent/local-draft":
+            # Loopback alone does not stop a cross-origin browser request.
+            host = self.headers.get("Host", "")
+            port = self.server.server_port
+            if host not in (f"127.0.0.1:{port}", f"localhost:{port}") or \
+                    self.headers.get("Origin") != f"http://{host}":
+                return self.send_json({"error": "로컬 스튜디오 화면에서만 실행할 수 있습니다."}, 403)
+            if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
+                return self.send_json({"error": "JSON 요청만 지원합니다."}, 415)
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= local_agent.MAX_REQUEST:
+                    return self.send_json({"error": "입력 크기를 확인해 주세요."}, 413)
+                args = local_agent.brief(self.body_json())
+                return self.send_json(local_agent.generate(args, agent_draft(args)))
+            except local_agent.DraftError as e:
+                return self.send_json({"error": str(e)}, e.status)
+            except (ValueError, UnicodeError):
+                return self.send_json({"error": "올바른 JSON 요청이 필요합니다."}, 400)
         if path == "/api/agent/draft":
             return self.send_json(agent_draft(self.body_json()))
         if path == "/api/projects/new":
