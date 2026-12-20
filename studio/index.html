@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>콘텐츠 스튜디오 — 카드뉴스 + 릴스</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--panel2:#1c2330;--line:#2a3342;--fg:#e6edf3;--mut:#8b98a9;--acc:#b6f09c;--acc2:#7cc7ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:Pretendard,-apple-system,'Malgun Gothic',sans-serif;display:flex;min-height:100vh}
+aside{width:220px;flex:0 0 220px;border-right:1px solid var(--line);padding:18px 12px;position:sticky;top:0;height:100vh}
+aside h1{font-size:17px;margin:0 8px 4px}aside .sub{font-size:11px;color:var(--mut);margin:0 8px 18px}
+nav button{display:block;width:100%;text-align:left;background:none;border:0;color:var(--fg);padding:10px 12px;border-radius:10px;font:inherit;font-size:14px;cursor:pointer}
+nav button:hover{background:var(--panel2)}nav button.on{background:var(--panel2);color:var(--acc);font-weight:700}
+main{flex:1;padding:22px 28px;min-width:0}h2{margin:0 0 6px;font-size:20px}.desc{color:var(--mut);font-size:13px;margin:0 0 18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+.card img,.card video{width:100%;border-radius:10px;display:block;background:#000}
+.card .t{font-weight:700;font-size:14px;margin:10px 0 2px}.card .m{color:var(--mut);font-size:12px}
+.btn{background:var(--panel2);color:var(--fg);border:1px solid var(--line);border-radius:9px;padding:8px 14px;font:inherit;font-size:13px;cursor:pointer}
+.btn:hover{border-color:var(--acc)}.btn.acc{color:var(--acc);border-color:var(--acc)}
+.slides{display:flex;gap:10px;overflow-x:auto;padding:6px 0}.slides img{height:340px;border-radius:10px}
+textarea{width:100%;min-height:320px;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:12px;padding:14px;font:12px/1.5 ui-monospace,monospace}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;white-space:pre-wrap;font:13px/1.65 inherit;overflow:auto}
+.stat{display:flex;gap:14px;flex-wrap:wrap}.stat .card{min-width:150px}.stat b{font-size:28px;color:var(--acc)}
+iframe{width:100%;height:calc(100vh - 150px);border:1px solid var(--line);border-radius:14px;background:#0d1117}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px solid var(--line);padding:9px 8px;text-align:left;vertical-align:top}th{color:var(--mut)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}
+.doclist button{display:block;width:100%;text-align:left;background:none;border:0;color:var(--fg);padding:7px 10px;border-radius:8px;cursor:pointer;font:inherit;font-size:13px}
+.doclist button:hover{background:var(--panel2)}
+@media(max-width:820px){aside{width:64px;flex-basis:64px}aside h1,aside .sub,nav button span{display:none}main{padding:16px}}
+</style></head><body>
+<aside>
+  <h1>콘텐츠 스튜디오</h1><p class="sub">카드뉴스 + 릴스 통합 프레임워크</p>
+  <nav id="nav"></nav>
+</aside>
+<main id="main"></main>
+<script>
+const $=s=>document.querySelector(s), main=$('#main');
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const api=(u,o)=>fetch(u,o).then(r=>r.json());
+const MENUS=[['home','🏠','대시보드'],['cards','🃏','카드뉴스'],['reels','🎬','릴스'],
+ ['editor','✂️','통합 에디터'],['player','▶️','릴스 플레이어'],['templates','🧩','편집 템플릿'],['docs','📐','규칙·문서'],['gallery','🖼️','제작물 갤러리']];
+$('#nav').innerHTML=MENUS.map(([id,ic,t])=>`<button data-v="${id}">${ic} <span>${t}</span></button>`).join('');
+document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>go(b.dataset.v));
+function go(v){document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));VIEWS[v]();}
+
+async function home(){
+  const o=await api('/api/overview');
+  main.innerHTML=`<h2>대시보드</h2><p class="desc">카드 프레임워크(framework-v3)와 릴스 파이프라인(reels-pipeline)이 하나의 서버에서 돈다.</p>
+  <div class="stat">
+    <div class="card"><b>${o.cards}</b><div class="m">카드 세트 · 총 ${o.card_slides}장</div></div>
+    <div class="card"><b>${o.reel_videos}</b><div class="m">렌더된 릴스 영상</div></div>
+    <div class="card"><b>${o.reel_examples}</b><div class="m">릴스 원고</div></div>
+    <div class="card"><b>${o.docs}</b><div class="m">규칙·문서</div></div>
+  </div>
+  <div class="row"><button class="btn acc" onclick="go('cards')">카드뉴스 열기</button>
+  <button class="btn acc" onclick="go('player')">릴스 플레이어 열기</button></div>
+  <h2 style="margin-top:26px">최근 작업</h2><div id="jobs"></div>`;
+  jobs('#jobs');
+}
+async function jobs(sel){
+  const js=await api('/api/jobs');const el=$(sel);if(!el)return;
+  el.innerHTML=js.length?js.map(j=>`<div class="card" style="margin-bottom:8px"><b>${esc(j.name)}</b>
+    <span class="m">${j.started} · ${j.status}</span>${j.log?`<pre>${esc(j.log)}</pre>`:''}</div>`).join('')
+    :'<p class="desc">아직 실행한 작업이 없어.</p>';
+}
+async function cards(){
+  const cs=await api('/api/cards');
+  main.innerHTML=`<h2>카드뉴스</h2><p class="desc">세트를 고르면 슬라이드 미리보기와 원고 편집, 재렌더를 할 수 있어.</p>
+  <div class="grid">${cs.map(c=>`<div class="card"><img src="${c.preview}" alt="">
+    <div class="t">${esc(c.slug)}</div><div class="m">${esc(c.account)} · ${c.slides.length}장</div>
+    <div class="row"><button class="btn acc" onclick="cardDetail('${c.slug}')">열기</button></div></div>`).join('')}</div>`;
+}
+async function cardDetail(slug){
+  const cs=await api('/api/cards'),c=cs.find(x=>x.slug===slug);
+  const m=c.has_manuscript?await api(`/api/cards/${slug}/manuscript`):null;
+  main.innerHTML=`<h2>${esc(slug)}</h2><p class="desc">${esc(c.account)} · ${c.slides.length}장</p>
+  <div class="slides">${c.slides.map(s=>`<img src="${s}" alt="">`).join('')}</div>
+  ${m?`<h2 style="margin-top:20px">원고 (JSON)</h2>
+  <textarea id="manu">${esc(m.text)}</textarea>
+  <div class="row"><button class="btn" onclick="saveManu('${slug}')">원고 저장</button>
+  <button class="btn acc" onclick="renderCard('${slug}')">저장하고 재렌더</button>
+  <span id="msg" class="m" style="color:var(--mut);font-size:13px"></span></div>
+  <div id="jobs"></div>`:''}`;
+}
+async function saveManu(slug){
+  const r=await api(`/api/cards/${slug}/manuscript`,{method:'PUT',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({text:$('#manu').value})});
+  $('#msg').textContent=r.ok?'저장 완료 (백업 '+r.backup+')':'오류: '+r.error;return r.ok;
+}
+async function renderCard(slug){
+  if(!await saveManu(slug))return;
+  await api(`/api/cards/${slug}/render`,{method:'POST'});
+  $('#msg').textContent='렌더 실행 중…';
+  const t=setInterval(async()=>{await jobs('#jobs');
+    const js=await api('/api/jobs');
+    if(js[0]&&js[0].status!=='running'){clearInterval(t);cardDetail(slug);}},1500);
+}
+async function reels(){
+  const r=await api('/api/reels');
+  main.innerHTML=`<h2>릴스</h2><p class="desc">원고 검증 게이트와 Remotion 렌더를 여기서 실행해. 시각 편집은 릴스 플레이어 메뉴에서.</p>
+  <div class="card"><div class="t">원고</div><table><tr><th>원고</th><th></th></tr>
+  ${r.examples.map(e=>`<tr><td>${esc(e)}.json</td><td>
+    <button class="btn" onclick="validateReel('${e}')">검증</button>
+    <button class="btn acc" onclick="renderReel('${e}')">렌더</button></td></tr>`).join('')}
+  </table><div id="vlog"></div><div id="jobs"></div></div>
+  <h2 style="margin-top:24px">렌더된 영상</h2>
+  <div class="grid">${r.videos.map(v=>`<div class="card"><video src="${v.url}" controls preload="metadata"></video>
+    <div class="t">${esc(v.name)}</div><div class="m">${v.mb} MB</div></div>`).join('')}</div>`;
+}
+async function validateReel(e){
+  const r=await api('/api/reels/validate',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({example:e})});
+  $('#vlog').innerHTML=`<pre>${r.ok?'✅ 게이트 통과':'❌ 게이트 실패'}\n${esc(r.log)}</pre>`;
+}
+async function renderReel(e){
+  await api('/api/reels/render',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({composition:e})});
+  const t=setInterval(async()=>{await jobs('#jobs');
+    const js=await api('/api/jobs');
+    if(js[0]&&js[0].status!=='running'){clearInterval(t);reels();}},3000);
+}
+function editor(){
+  main.innerHTML=`<h2>통합 에디터</h2><p class="desc">카드뉴스는 페이지, 릴스는 타임라인. 레이어·텍스트·효과 패널과 프리뷰 캔버스는 같은 문법으로 다뤄.</p>
+  <iframe src="/editor" style="height:calc(100vh - 150px)"></iframe>`;
+}
+function player(){
+  main.innerHTML=`<h2>릴스 플레이어</h2><p class="desc">프리뷰=렌더 동일 컴포넌트. 장면 그리드·타임라인·효과를 시각적으로 조정해.</p>
+  <iframe src="/reels/preview/player.html"></iframe>`;
+}
+async function templates(){
+  const t=await api('/api/templates'),rows=Object.entries(t.templates||{});
+  main.innerHTML=`<h2>편집 템플릿</h2><p class="desc">자막 스타일 ${esc(t.caption_style||'')} · 템플릿 ${rows.length}종. 소재 원고가 템플릿을 고르면 전환·효과음·길이가 자동 채워져.</p>
+  <div class="card"><table><tr><th>템플릿</th><th>장면</th><th>전환</th><th>효과음</th><th>사용 조건</th><th>성장 지표</th></tr>
+  ${rows.map(([k,v])=>`<tr><td><b>${esc(k)}</b></td><td>${esc(v.scene)}</td><td>${esc(v.transition)}</td>
+    <td>${esc((v.sfx||[]).join(', '))}</td><td>${esc(v.use_when)}</td><td>${esc(v.growth_metric)}</td></tr>`).join('')}
+  </table></div>`;
+}
+async function docs(){
+  const ds=await api('/api/docs');
+  main.innerHTML=`<h2>규칙·문서</h2><p class="desc">편집 규칙, 소스 정책, 대본, 평가 기록.</p>
+  <div style="display:grid;grid-template-columns:260px 1fr;gap:18px">
+   <div class="card doclist">${ds.map(d=>`<button onclick="openDoc('${esc(d.path)}')">[${d.group}] ${esc(d.name)}</button>`).join('')}</div>
+   <div id="doc"><p class="desc">왼쪽에서 문서를 골라줘.</p></div></div>`;
+}
+async function openDoc(p){
+  const d=await api('/api/doc?path='+encodeURIComponent(p));
+  $('#doc').innerHTML=`<pre>${esc(d.text)}</pre>`;
+}
+async function gallery(){
+  const [cs,r]=await Promise.all([api('/api/cards'),api('/api/reels')]);
+  main.innerHTML=`<h2>제작물 갤러리</h2><p class="desc">카드 세트와 렌더된 릴스를 한곳에서.</p>
+  <div class="grid">
+   ${cs.map(c=>`<div class="card"><img src="${c.preview}" alt=""><div class="t">${esc(c.slug)}</div>
+     <div class="m">카드 · ${esc(c.account)}</div></div>`).join('')}
+   ${r.videos.map(v=>`<div class="card"><video src="${v.url}" controls preload="metadata"></video>
+     <div class="t">${esc(v.name)}</div><div class="m">릴스 · ${v.mb} MB</div></div>`).join('')}
+  </div>`;
+}
+const VIEWS={home,cards,reels,editor,player,templates,docs,gallery};
+go('home');
+</script></body></html>

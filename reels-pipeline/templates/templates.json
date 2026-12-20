@@ -1,0 +1,371 @@
+{
+ "version": 2,
+ "caption_style": "karaoke-pop",
+ "templates": {
+  "hook-loss": {
+   "scene": "hook",
+   "transition": "zoom-punch",
+   "sfx": [
+    "boom",
+    "error"
+   ],
+   "dur": [
+    2.5,
+    3.5
+   ],
+   "use_when": "손실/실패 상황 + 숫자 1개로 첫 2초 긴장. 질문형 후크.",
+   "growth_metric": "후크 유지율(3초 잔존), 스킵률",
+   "example": "20GB 받았는데 왜 안 켜지죠? / 연금저축 600만, 한도는 끝이 아닙니다"
+  },
+  "evidence-capture": {
+   "scene": "terminal|media(capture)",
+   "transition": "whip",
+   "sfx": [
+    "whoosh",
+    "tick",
+    "ding"
+   ],
+   "dur": [
+    3.5,
+    5
+   ],
+   "use_when": "실제 화면/실측 숫자로 주장 증명. AI 생성 금지 구간.",
+   "growth_metric": "저장률, 신뢰 댓글",
+   "example": "available 1.4GB 실측 캡처"
+  },
+  "chart-limit": {
+   "scene": "chart",
+   "transition": "slide",
+   "sfx": [
+    "whoosh",
+    "pop",
+    "error"
+   ],
+   "dur": [
+    4,
+    5.5
+   ],
+   "use_when": "한도선 대비 항목 비교. 위험 항목 danger 표시.",
+   "growth_metric": "저장률(표 캡처 유도)",
+   "example": "Q4 파일 크기 vs RAM 8GB 한도선"
+  },
+  "compare-vs": {
+   "scene": "compare",
+   "transition": "glitch",
+   "sfx": [
+    "scratch",
+    "ding"
+   ],
+   "dur": [
+    4,
+    5
+   ],
+   "use_when": "혼동 개념 2개 분리, 구간별 수치 대조.",
+   "growth_metric": "공유율, 댓글 질문",
+   "example": "파일 크기 vs 실행 RAM / 공제율 16.5 vs 13.2"
+  },
+  "counter-reveal": {
+   "scene": "counter",
+   "transition": "zoom-punch",
+   "sfx": [
+    "riser",
+    "boom|chaching"
+   ],
+   "dur": [
+    3.5,
+    4.5
+   ],
+   "use_when": "최종 숫자 공개 지연 후 롤업. 조건은 sub에 병기 필수.",
+   "growth_metric": "완주율, 저장률",
+   "example": "900만 x 16.5% = 148.5만 (조건 병기)"
+  },
+  "warning-check": {
+   "scene": "warning",
+   "transition": "glitch",
+   "sfx": [
+    "scratch",
+    "error"
+   ],
+   "dur": [
+    3.5,
+    4.5
+   ],
+   "use_when": "게시 전 조건/리스크 3개. 반전 연출 금지, 확인 항목으로.",
+   "growth_metric": "저장률, 부정 댓글 방지",
+   "example": "납입액·결정세액·금융사 마감"
+  },
+  "cta-keyword": {
+   "scene": "cta",
+   "transition": "flash",
+   "sfx": [
+    "pop",
+    "ding"
+   ],
+   "dur": [
+    3,
+    3.5
+   ],
+   "use_when": "댓글 키워드 -> DM 자료. 받을 내용 구체 명시, 자료 준비 전 게시 금지.",
+   "growth_metric": "댓글 키워드 수, 프로필 전환, 팔로우 전환",
+   "example": "'로컬' -> 8/16/32GB 후보 표"
+  },
+  "substitute-loop": {
+   "scene": "compare",
+   "transition": "slide",
+   "sfx": [
+    "pop",
+    "ding"
+   ],
+   "dur": [
+    1.2,
+    2.0
+   ],
+   "use_when": "유료→무료 대체 쌍을 같은 문장 반복으로 빠르게 소진 (AI 분야 상위 2건이 15초급 반복 루프). 쌍당 1컷, 취소선/동그라미 동작과 동기화.",
+   "growth_metric": "재생수, 완주·반복 재생",
+   "example": "유료 X (취소선) → 무료 Y (동그라미), 같은 후크 문장 반복",
+   "evidence": "trend 2026-12-20: ai-tool 재생 상위 2건 transcript 추정 15초 내외, 반복 문장 최대 7~10회"
+  },
+  "venue-beat": {
+   "scene": "media",
+   "transition": "whip",
+   "sfx": [
+    "whoosh",
+    "shutter"
+   ],
+   "dur": [
+    1.5,
+    2.5
+   ],
+   "use_when": "팝업 현장 컷 나열. 발화 없이 음악+장소 자막, 컷마다 혜택/공간 1개. 캡션에 장소·기간·가격 블록 필수.",
+   "growth_metric": "재생수, 저장률(방문 계획)",
+   "example": "외관→입구→굿즈존→포토존→가격/기간 자막",
+   "evidence": "trend 2026-12-20: popup 8건 중 3건 발화 없음, 화면 텍스트 중앙값 8.5개, 캡션 장소블록 6/8"
+  },
+  "deadline-banner": {
+   "scene": "hook",
+   "transition": "zoom-punch",
+   "sfx": [
+    "boom",
+    "tick"
+   ],
+   "dur": [
+    2.0,
+    3.0
+   ],
+   "use_when": "마감·손실 금액을 상단 배너 2줄로 고정 노출하는 후크. 숫자 1개만 색 반전.",
+   "growth_metric": "3초 잔존, 저장률",
+   "example": "[날짜] 지나면 [금액] 손해 배너 + 실물 배경",
+   "evidence": "trend 2026-12-20: money 후크 손실형 3/8, 후크 문장 중앙값 23자, 화면 텍스트 숫자 포함 7/7"
+  },
+  "grid-tier-map": {
+   "scene": "grid",
+   "transition": "whip",
+   "sfx": [
+    "pop",
+    "pop",
+    "pop"
+   ],
+   "dur": [
+    4,
+    6
+   ],
+   "use_when": "티어/후보를 한 화면 격자로. 셀은 실제 캡처 교체 가능, 하이라이트 1개.",
+   "growth_metric": "저장률(표 캡처 유도)",
+   "example": "8/16/32GB 첫 후보 격자"
+  },
+  "grid-effect-breakdown": {
+   "scene": "breakdown",
+   "transition": "flash",
+   "sfx": [
+    "click",
+    "whoosh"
+   ],
+   "dur": [
+    5,
+    7
+   ],
+   "use_when": "편집 기법 자체를 보여줄 때. 결과 뷰포트+타임라인+세리프 제목, 같은 JSON에서 타임라인 자동 렌더.",
+   "growth_metric": "공유율, 제작자 팔로우",
+   "example": "crop-to-grid 분해 뷰"
+  },
+  "grid-effect-flash": {
+   "scene": "grid-effect",
+   "transition": "glitch",
+   "sfx": [
+    "shutter",
+    "whoosh"
+   ],
+   "dur": [
+    3,
+    4
+   ],
+   "use_when": "한 장면을 3x3 크롭 플래시/릴리스로 리듬 전환. 실제 캡처 소스 필수, 생성 이미지 금지 구간.",
+   "growth_metric": "완주율, 재시청",
+   "example": "crop-flash -> flash-release"
+  }
+ },
+ "sequences": {
+  "tool-failure": [
+   "hook-loss",
+   "evidence-capture",
+   "chart-limit",
+   "compare-vs",
+   "counter-reveal",
+   "cta-keyword"
+  ],
+  "money-deadline": [
+   "hook-loss",
+   "chart-limit",
+   "compare-vs",
+   "counter-reveal",
+   "warning-check",
+   "cta-keyword"
+  ],
+  "popup-visit": [
+   "hook-loss",
+   "evidence-capture",
+   "chart-limit",
+   "warning-check",
+   "cta-keyword"
+  ],
+  "substitute-list": [
+   "hook-loss",
+   "substitute-loop",
+   "substitute-loop",
+   "substitute-loop",
+   "cta-keyword"
+  ],
+  "popup-tour": [
+   "deadline-banner",
+   "venue-beat",
+   "venue-beat",
+   "venue-beat",
+   "warning-check",
+   "cta-keyword"
+  ]
+ },
+ "trend_rules": {
+  "source": "docs/TREND-ANALYSIS.md (2026-12-20, 릴스 24건: 분야별 8건)",
+  "evidence_levels": {
+   "measured": "캡션·전사·화면텍스트·공개지표로 직접 측정",
+   "inferred": "포맷/오디오 종류에서 추론, 영상 시청 검증 전",
+   "manual_pending": "효과음·컷·자막 애니메이션은 자동 수집 불가 — manual 칸 시청 기록 필요"
+  },
+  "structure_timing": {
+   "level": "measured",
+   "hook_sec": [
+    0,
+    3.0
+   ],
+   "hook_chars_max": 25,
+   "cta_at_ratio": [
+    0.9,
+    1.0
+   ],
+   "note": "발화 CTA 위치 글자비율 중앙값 ai 0.96 / money 0.96. CTA는 마지막 장면 고정, 중간 CTA 금지.",
+   "reveal_at_ratio": [
+    0.65,
+    0.85
+   ]
+  },
+  "cut_rhythm_sec": {
+   "level": "inferred",
+   "ai-tool": {
+    "scene_dur": [
+     1.2,
+     5.0
+    ],
+    "total_target": [
+     15,
+     35
+    ],
+    "note": "상위 재생은 15초급 반복 루프 vs 80초+ 설명형. 목록형은 짧게, 설치형만 길게."
+   },
+   "money": {
+    "scene_dur": [
+     3.0,
+     5.5
+    ],
+    "total_target": [
+     25,
+     45
+    ],
+    "note": "측정된 토킹헤드형은 발화 추정 59~174초. 우리 카운터형 25~45초는 다른 포맷 베팅임을 명시하고 저장률로 검증."
+   },
+   "popup": {
+    "scene_dur": [
+     1.5,
+     2.5
+    ],
+    "total_target": [
+     12,
+     25
+    ],
+    "note": "발화 없는 음악+현장컷이 표준. 컷당 정보 1개."
+   }
+  },
+  "sfx_cue_rules": {
+   "level": "manual_pending",
+   "moment_map": {
+    "hook_number": "boom",
+    "paid_crossout": "scratch|error",
+    "free_circle": "ding",
+    "cut_transition": "whoosh",
+    "counter_rollup": "riser->boom|chaching",
+    "warning_item": "tick",
+    "cta_keyword": "pop+ding",
+    "venue_cut": "shutter|whoosh"
+   },
+   "density": "장면당 큐 1~2개, 전체 6~10개. 같은 소리 3회 이상 반복 금지(반복 루프 포맷 제외).",
+   "bgm": "popup·money는 라이선스 음악 5~6/8 — BGM 필수, 발화 구간 덕킹. ai-tool은 원본 사운드 6/8 — 효과음/발화가 전면에."
+  },
+  "caption_styles": {
+   "level": "inferred",
+   "karaoke-pop": {
+    "status": "implemented",
+    "position": "bottom-300px",
+    "size_px_1080w": 76,
+    "animation": "단어 팝(활성 단어 pill+scale)",
+    "word_pop": true,
+    "use_when": "발화 있는 설명형 (ai-tool/money)"
+   },
+   "banner-top-2line": {
+    "status": "proposed",
+    "position": "top",
+    "size_px_1080w": [
+     84,
+     120
+    ],
+    "animation": "정적 고정, 키워드 1덩어리 색 반전",
+    "word_pop": false,
+    "use_when": "손실/마감 후크 (money/popup 커버 겸용)"
+   },
+   "bottom-overlay-2line": {
+    "status": "proposed",
+    "position": "bottom-left",
+    "size_px_1080w": [
+     64,
+     96
+    ],
+    "animation": "컷마다 페이드/슬라이드 인",
+    "word_pop": false,
+    "use_when": "발화 없는 현장 투어 (popup). 화면 텍스트 항목 수 적게(중앙값 8.5개) 유지"
+   }
+  },
+  "caption_text_budget": {
+   "level": "measured",
+   "on_screen_items_median": {
+    "ai-tool": 18.5,
+    "money": 25,
+    "popup": 8.5
+   },
+   "number_in_on_screen": "19/23건 — 화면 텍스트에 숫자 1개 이상 필수",
+   "caption_chars_median": {
+    "ai-tool": 230,
+    "money": 289,
+    "popup": 376
+   },
+   "popup_caption_must": "장소·기간·가격 블록 (6/8)"
+  }
+ }
+}

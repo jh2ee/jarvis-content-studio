@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>통합 에디터 — 에이전트 초안 + 수동 편집</title>
+<style>
+:root{--bg:#101014;--panel:#1a1a20;--panel2:#23232c;--line:#30303c;--fg:#f2f2f5;--mut:#9a9aa8;--acc:#00d9c0;--acc2:#ff5c8a;--warn:#ffb020}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:Pretendard,-apple-system,'Malgun Gothic',sans-serif;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+header{display:flex;gap:8px;align-items:center;padding:9px 14px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
+header b{font-size:15px}select,button,input,textarea{background:var(--panel2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:inherit;font-size:13px}
+button{cursor:pointer}button:hover{border-color:var(--acc)}button.acc{background:var(--acc);color:#04231e;border-color:var(--acc);font-weight:800}
+button.agent{background:linear-gradient(90deg,#7c5cff,#00d9c0);color:#0b0b12;border:0;font-weight:900}
+.mode{font-size:11px;color:#04231e;background:var(--acc);border-radius:20px;padding:3px 10px;font-weight:800}
+#msg{color:var(--mut);font-size:12px;margin-left:auto;max-width:38vw}
+main{flex:1;display:grid;grid-template-columns:64px 280px 1fr 300px;min-height:0}
+.rail{border-right:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:6px}
+.rail button{width:54px;padding:9px 0;background:none;border:0;color:var(--mut);font-size:10px;border-radius:10px}
+.rail button.on{background:var(--panel2);color:var(--acc)}.rail .ic{font-size:19px;display:block}
+.panel{border-right:1px solid var(--line);background:var(--panel);overflow:auto;padding:14px}
+.panel h3,.props h3{font-size:12px;color:var(--mut);letter-spacing:.08em;margin:0 0 12px}
+.panel label,.props label{display:block;font-size:11px;color:var(--mut);margin:12px 0 5px}
+.panel input,.panel textarea,.panel select,.props input,.props textarea,.props select{width:100%}
+.panel textarea{min-height:58px}.props textarea{min-height:60px}
+.note{font-size:12px;color:var(--mut);line-height:1.65}.note b{color:var(--fg)}
+.agentbox{border:1px solid #4a3f8f;background:linear-gradient(180deg,#211d38,#1a1a20);border-radius:12px;padding:12px;margin-bottom:12px}
+.quick{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.quick button{font-size:12px;padding:6px 9px}
+.item{display:flex;gap:10px;align-items:center;padding:8px;border:1px solid var(--line);border-radius:10px;margin-bottom:8px;cursor:pointer;background:var(--panel2)}
+.item.on{border-color:var(--acc)}.item img{width:40px;height:50px;object-fit:cover;border-radius:6px}
+.item .t{font-size:13px;font-weight:700}.item .m{font-size:11px;color:var(--mut)}
+.layer{display:flex;justify-content:space-between;padding:9px 10px;border:1px solid var(--line);border-radius:9px;margin-bottom:7px;cursor:pointer;background:var(--panel2);font-size:13px}
+.layer.on{border-color:var(--acc2)}.layer .m{color:var(--mut);font-size:11px}
+.chip{display:inline-block;padding:7px 11px;border:1px solid var(--line);border-radius:20px;margin:0 6px 8px 0;cursor:pointer;font-size:12px;background:var(--panel2)}
+.chip.on{border-color:var(--acc);color:var(--acc)}
+.stage{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:radial-gradient(circle at 50% 40%,#1d1d26,#101014);min-width:0;padding:14px}
+.canvas{position:relative;background:#000;border-radius:14px;overflow:hidden;box-shadow:0 18px 50px rgba(0,0,0,.55)}
+.canvas>img{width:100%;height:100%;object-fit:cover;display:block}
+.canvas .overlay{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:flex-end;padding:8%;background:linear-gradient(transparent 45%,rgba(0,0,0,.75));pointer-events:none}
+.canvas .hook{font-size:clamp(22px,3.2vw,38px);font-weight:900;line-height:1.15;pointer-events:auto;cursor:move}
+.canvas .cap{margin-top:10px;font-size:15px;font-weight:700;background:rgba(0,0,0,.55);border-radius:8px;padding:8px 10px;pointer-events:auto;cursor:move}
+.canvas .badge{position:absolute;top:5%;left:6%;background:var(--acc);color:#04231e;font-weight:800;font-size:12px;padding:4px 10px;border-radius:20px}
+.safe{position:absolute;inset:12% 6% 22%;border:1.5px dashed rgba(255,92,138,.8);border-radius:8px;pointer-events:none}
+.transport{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:center}
+#playbar{width:min(420px,80%);height:6px;background:var(--panel2);border-radius:4px;overflow:hidden}
+#playfill{height:100%;width:0;background:var(--acc)}
+.props{border-left:1px solid var(--line);background:var(--panel);overflow:auto;padding:14px}
+footer{border-top:1px solid var(--line);background:var(--panel);padding:10px 14px}
+.strip{display:flex;gap:8px;overflow-x:auto;align-items:stretch}
+.page{flex:0 0 auto;cursor:grab;border:2px solid var(--line);border-radius:9px;overflow:hidden;position:relative;background:var(--panel2);min-width:64px}
+.page.on{border-color:var(--acc)}.page img{height:74px;display:block}.page .ph{height:74px;width:60px;display:flex;align-items:center;justify-content:center;color:var(--mut);font-size:10px;padding:4px;text-align:center}
+.page span{position:absolute;left:4px;bottom:3px;font-size:10px;background:rgba(0,0,0,.7);padding:1px 6px;border-radius:8px}
+.tl{display:flex;gap:3px;overflow-x:auto;padding-bottom:4px}
+.blk{flex:0 0 auto;background:linear-gradient(180deg,#2b3a4a,#1e2a38);border:1px solid var(--line);border-radius:8px;padding:8px;cursor:grab;min-height:58px;position:relative}
+.blk.on{border-color:var(--acc)}.blk.drag{opacity:.45}.blk .t{font-size:11px;font-weight:800;color:var(--acc)}
+.blk .m{font-size:10px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.blk img{width:100%;height:44px;object-fit:cover;border-radius:5px;display:block;margin-bottom:5px;pointer-events:none}
+.blk .grip{position:absolute;right:0;top:0;bottom:0;width:12px;cursor:ew-resize;border-right:3px solid rgba(0,217,192,.45);border-radius:8px}
+.ruler{font-size:10px;color:var(--mut);display:flex;justify-content:space-between;margin-bottom:5px;gap:8px;flex-wrap:wrap}
+.ruler .tools button{padding:4px 8px;font-size:11px}
+@media(max-width:1050px){main{grid-template-columns:56px 1fr 260px}.panel{display:none}}
+</style></head><body>
+<header>
+  <b>✂️ 통합 에디터</b><span class="mode" id="mode">카드뉴스 · 페이지</span>
+  <select id="project"></select>
+  <button class="agent" onclick="tab='agent';render()">🤖 에이전트 초안</button>
+  <button id="save">저장</button><button id="saveAs">새 이름으로 저장</button>
+  <button id="validate">검증</button>
+  <button id="export" class="acc">내보내기(렌더)</button>
+  <span id="msg"></span>
+</header>
+<main>
+  <div class="rail" id="rail"></div>
+  <section class="panel" id="panel"></section>
+  <section class="stage">
+    <div class="canvas" id="canvas"></div>
+    <div class="transport">
+      <button id="play">▶ 프리뷰 재생</button>
+      <button id="prev">◀</button><span id="pos" style="color:var(--mut);font-size:13px"></span>
+      <button id="next">▶</button>
+      <button id="safeBtn">안전영역</button><button id="draftBtn">초안/렌더본</button>
+      <button onclick="undo()">↩ 되돌리기</button>
+    </div>
+    <div id="playbar"><div id="playfill"></div></div>
+    <div class="note">단축키: Space 재생 · ←→ 장면 이동 · Ctrl+S 저장 · Ctrl+Z/Shift+Z 취소/다시실행 · Ctrl+D 복제 · Delete 삭제 · 타임라인 드래그 순서, 오른쪽 끝 드래그 길이</div>
+  </section>
+  <section class="props" id="props"></section>
+</main>
+<footer id="foot"></footer>
+<script>
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const api=(u,o)=>fetch(u,o).then(r=>r.json());
+let kind='card',proj=null,doc=null,idx=0,tab='agent',safe=false,cardSets=[],reelNames=[],history=[],future=[],selLayer=null,draftPreview=true,playing=null,agentNotes=[],dirty=false;
+function snap(){history.push(JSON.stringify(doc));if(history.length>80)history.shift();future=[];setDirty(true);}
+let autosaveTimer=null;
+function setDirty(v){dirty=v;
+  if(v){clearTimeout(autosaveTimer);autosaveTimer=setTimeout(()=>{
+    try{localStorage.setItem('studio-autosave',JSON.stringify({kind,proj,doc,at:Date.now()}));}catch(e){}
+  },3000);}document.title=(v?'● ':'')+'통합 에디터 — 에이전트 초안 + 수동 편집';const b=$('#save');if(b)b.textContent=v?'저장 ●':'저장';}
+addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='';}});
+function undo(){if(!history.length){msg('되돌릴 게 없어');return;}future.push(JSON.stringify(doc));doc=JSON.parse(history.pop());idx=Math.min(idx,items().length-1);setDirty(true);render();msg('실행 취소됨 (Ctrl+Shift+Z 다시 실행)');}
+function redo(){if(!future.length){msg('다시 실행할 게 없어');return;}history.push(JSON.stringify(doc));doc=JSON.parse(future.pop());idx=Math.min(idx,items().length-1);setDirty(true);render();msg('다시 실행됨');}
+function msg(t){$('#msg').textContent=t;}
+document.addEventListener('keydown',e=>{
+  const tag=(e.target.tagName||'').toLowerCase();
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?redo():undo();return;}
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='y'){e.preventDefault();redo();return;}
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save();return;}
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='d'){e.preventDefault();dupItem();return;}
+  if(tag==='input'||tag==='textarea'||tag==='select')return;
+  if(e.key===' '){e.preventDefault();togglePlay();}
+  else if(e.key==='ArrowLeft'){stopPlay();idx=Math.max(0,idx-1);render();}
+  else if(e.key==='ArrowRight'){stopPlay();idx=Math.min(items().length-1,idx+1);render();}
+  else if(e.key==='Delete'||e.key==='Backspace'){delItem();}
+});
+const TABS=[['agent','🤖','에이전트'],['pages','▦','페이지'],['layers','⧉','레이어'],['text','T','텍스트'],['media','🖼','미디어'],['fx','✨','효과'],['audio','♪','오디오']];
+const TRANSITIONS=['dissolve','hard-cut','zoom-punch','whip','flash','glitch','slide','none'];
+const LAYOUTS=['cover_photo','cover_terminal','compare','calc','steps','check','cta'];
+const SEQS=['tool-failure','money-deadline','popup-visit','substitute-list','popup-tour'];
+
+async function init(){
+  cardSets=await api('/api/cards'); reelNames=(await api('/api/reels')).examples;
+  buildProjectSelect();
+  $('#project').onchange=e=>load(e.target.value);
+  $('#rail').innerHTML=TABS.map(([id,ic,t])=>`<button data-t="${id}"><span class="ic">${ic}</span>${t}</button>`).join('');
+  document.querySelectorAll('#rail button').forEach(b=>b.onclick=()=>{tab=b.dataset.t;render();});
+  $('#prev').onclick=()=>{stopPlay();idx=Math.max(0,idx-1);render();};
+  $('#next').onclick=()=>{stopPlay();idx=Math.min(items().length-1,idx+1);render();};
+  $('#safeBtn').onclick=()=>{safe=!safe;render();};
+  $('#draftBtn').onclick=()=>{draftPreview=!draftPreview;render();};
+  $('#play').onclick=togglePlay;
+  $('#save').onclick=()=>save(); $('#saveAs').onclick=saveAs;
+  $('#validate').onclick=validate; $('#export').onclick=exportRender;
+  try{const as=JSON.parse(localStorage.getItem('studio-autosave')||'null');
+    if(as&&Date.now()-as.at<86400000&&confirm('자동저장된 미저장 편집이 있어 ('+as.proj+', '+new Date(as.at).toLocaleTimeString()+'). 복구할까?')){
+      kind=as.kind;proj=as.proj;doc=as.doc;idx=0;history=[];future=[];
+      $('#mode').textContent=kind==='card'?'카드뉴스 · 페이지':'릴스 · 타임라인';
+      setDirty(true);render();msg('자동저장본 복구됨 — 저장 버튼으로 확정해');return;
+    }}catch(e){}
+  const q=new URLSearchParams(location.search).get('project');
+  if(q){$('#project').value=q;await load(q);}
+  else await load('reel:'+(reelNames.includes('sapporo-odori')?'sapporo-odori':reelNames[0]));
+}
+function buildProjectSelect(sel){
+  $('#project').innerHTML=
+    '<optgroup label="카드뉴스">'+cardSets.map(c=>`<option value="card:${c.slug}">${c.slug} (${c.account})</option>`).join('')+'</optgroup>'+
+    '<optgroup label="릴스">'+reelNames.map(n=>`<option value="reel:${n}">${n}</option>`).join('')+'</optgroup>';
+  if(sel)$('#project').value=sel;
+}
+async function load(v){
+  stopPlay();
+  [kind,proj]=v.split(/:(.+)/).filter(Boolean);idx=0;
+  const m=await api(kind==='card'?`/api/cards/${proj}/manuscript`:`/api/reels/${proj}/manuscript`);
+  if(m.error){msg('불러오기 실패: '+m.error);return;}
+  doc=JSON.parse(m.text);history=[];future=[];setDirty(false);selLayer=null;agentNotes=doc.agent_notes||[];
+  $('#mode').textContent=kind==='card'?'카드뉴스 · 페이지':'릴스 · 타임라인';
+  msg('');render();
+}
+const items=()=>kind==='card'?doc.slides:doc.scenes;
+const cur=()=>items()[idx];
+function layersOf(it){
+  if(kind==='card'){
+    const L=[['image','이미지',it.type]];
+    if(it.badge)L.push(['badge','배지','텍스트']);
+    if(it.headline||it.title)L.push(['headline','헤드라인','텍스트']);
+    if(it.formula||it.result)L.push(['formula','계산식','데이터']);
+    if(it.body||it.note)L.push(['body','본문','텍스트']);
+    if(it.rows?.length||it.bars?.length)L.push(['rows','표/바','데이터']);
+    if(it.tag)L.push(['tag','태그','텍스트']);
+    return L;
+  }
+  const L=[['scene','장면',it.type],['caption','자막','텍스트']];
+  if(it.hook)L.push(['hook','후크','텍스트']);
+  if(it.transition)L.push(['transition','전환','효과']);
+  if(it.sfx?.length)L.push(['sfx','효과음',it.sfx.length+'개']);
+  if(it.voice)L.push(['voice','보이스','오디오']);
+  return L;
+}
+function render(){
+  document.querySelectorAll('#rail button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
+  const it=cur(); if(!it)return;
+  $('#pos').textContent=kind==='card'?`${idx+1} / ${items().length} 페이지`
+    :`장면 ${idx+1} / ${items().length} · ${(it.dur||0).toFixed(1)}초`;
+  renderCanvas();renderPanel();renderProps();renderFoot();
+}
+function posStyle(p){return p?`transform:translate(${p.x||0}px,${p.y||0}px)`:"";}
+function renderCanvas(){
+  const it=cur(),cv=$('#canvas');
+  if(kind==='card'){
+    const set=cardSets.find(c=>c.slug===proj);
+    cv.style.aspectRatio='4/5';cv.style.height='min(58vh,620px)';
+    const head=(it.headline||it.title||[]).join('<br>').replace(/\*([^*]+)\*/g,'<span style="color:var(--acc)">$1</span>');
+    const img=set&&set.slides[idx]?`<img src="${set.slides[idx]}" alt="">`
+      :'<div style="position:absolute;inset:0;background:linear-gradient(160deg,#243447,#101820);display:flex;align-items:center;justify-content:center;color:var(--mut);font-size:13px;padding:20px;text-align:center">이미지 슬롯 비어 있음<br>실제 캡처/사진 경로를 채워줘</div>';
+    cv.innerHTML=`${img}
+      ${draftPreview?`<div class="overlay"><div style="font-size:10px;color:var(--acc);font-weight:800">초안 프리뷰 (편집 즉시 반영)</div>
+        <div class="hook" data-drag="headline_pos" style="font-size:clamp(20px,3vw,34px);${posStyle(it.headline_pos)}">${head}</div>
+        ${(it.body||it.note)?`<div class="cap" data-drag="body_pos" style="${posStyle(it.body_pos)}">${esc(it.body||it.note)}</div>`:''}</div>`
+      :`<div class="badge">마지막 렌더본</div>`}
+      ${safe?'<div class="safe"></div>':''}`;
+  }else{
+    cv.style.aspectRatio='9/16';cv.style.height='min(60vh,640px)';
+    const hook=it.hook?.lines?.join('<br>')||'';
+    cv.innerHTML=`${it.poster?`<img src="${esc(it.poster)}" alt="">`:'<div style="position:absolute;inset:0;background:linear-gradient(160deg,#243447,#101820)"></div>'}
+      ${it.hook?.badge?`<div class="badge">${esc(it.hook.badge)}</div>`:''}
+      <div class="overlay">${hook?`<div class="hook" data-drag="hook_pos" style="${posStyle(it.hook_pos)}">${esc(hook).replace(/&lt;br&gt;/g,'<br>')}</div>`:''}
+      <div class="cap" data-drag="caption_pos" style="${posStyle(it.caption_pos)}">${esc(it.caption||'')}</div></div>
+      ${safe?'<div class="safe"></div>':''}`;
+  }
+  cv.querySelectorAll('[data-drag]').forEach(el=>el.onpointerdown=e=>dragPos(e,el));
+}
+function dragPos(e,el){
+  e.preventDefault();snap();
+  const key=el.dataset.drag,it=cur();
+  it[key]=it[key]||{x:0,y:0};
+  const sx=e.clientX,sy=e.clientY,ox=it[key].x,oy=it[key].y;
+  const move=ev=>{it[key].x=Math.round(ox+ev.clientX-sx);it[key].y=Math.round(oy+ev.clientY-sy);
+    el.style.transform=`translate(${it[key].x}px,${it[key].y}px)`;};
+  const up=()=>{removeEventListener('pointermove',move);removeEventListener('pointerup',up);
+    msg('위치 조정됨 ('+it[key].x+','+it[key].y+') — 저장하면 원고에 반영');};
+  addEventListener('pointermove',move);addEventListener('pointerup',up);
+}
+function renderPanel(){
+  const p=$('#panel'),it=cur();
+  if(tab==='agent'){
+    p.innerHTML=`<h3>처음이면 이 순서대로</h3>
+    <p class="note">1️⃣ 아래에서 종류·계정·주제 입력 → 🤖 초안 만들기<br>
+    2️⃣ 타임라인/페이지에서 드래그·클릭으로 수동 편집 (Ctrl+Z 되돌리기)<br>
+    3️⃣ 출처·실제 캡처·CTA 자료 채우기 (비어 있으면 검증이 막아줘)<br>
+    4️⃣ 새 이름으로 저장 → 검증 → 내보내기(렌더, -14 LUFS 자동 정규화)</p>
+    <h3 style="margin-top:16px">에이전트 초안 — 한 페이지에서 생성 후 바로 수동 편집</h3>
+    <div class="agentbox">
+      <label>종류</label><select id="ag-kind">
+        <option value="reel" ${kind==='reel'?'selected':''}>릴스 (타임라인)</option>
+        <option value="card" ${kind==='card'?'selected':''}>카드뉴스 (페이지)</option></select>
+      <label>계정</label><select id="ag-account">
+        ${['@example-ai','@example-money','@example-popup'].map(a=>`<option>${a}</option>`).join('')}</select>
+      <label>주제 / 소재</label><input id="ag-topic" placeholder="예: 8GB RAM에서 로컬 AI 모델 고르기" value="${esc(doc.title||doc.topic||'')}">
+      <label>요구사항</label><textarea id="ag-req" placeholder="길이, 후크 방향, 꼭 넣을 숫자·조건, CTA 키워드…">${esc(doc.requirements||'')}</textarea>
+      <label>dot / 뮤즈뇽 논의 결과 (반영할 결정)</label>
+      <textarea id="ag-disc" placeholder="예: 후크는 질문형 / 전환은 하드컷 위주 / 최대 수치는 조건 병기 / 댓글 키워드 '로컬'">${esc(doc.discussion||'')}</textarea>
+      <label>구조 시퀀스 (릴스)</label><select id="ag-seq">
+        ${SEQS.map(s=>`<option ${doc.sequence===s?'selected':''}>${s}</option>`).join('')}</select>
+      <div style="margin-top:12px;display:flex;gap:8px">
+        <button class="agent" style="flex:1" onclick="agentDraft()">🤖 템플릿 초안 만들기</button>
+        <button onclick="agentDraft(true)">현재 원고에 논의만 반영</button>
+      </div>
+      <p class="note" style="margin-top:10px">생성은 템플릿 시퀀스·편집 규칙·논의 결정을 적용하는 <b>로컬 규칙 기반 초안</b>이야.
+      CapCut EditPilot처럼 프롬프트로 첫 편집본을 만들고, 같은 화면 타임라인에서 손으로 다듬는 흐름.
+      출처·실제 캡처·CTA 자료는 게이트가 막으니 직접 채워야 해.</p>
+      ${agentNotes.length?`<p class="note"><b>적용된 메모</b><br>${agentNotes.map(esc).join('<br>')}</p>`:''}
+    </div>
+    <h3>선택 장면 에이전트 액션</h3>
+    <div class="quick">
+      <button onclick="quickAction('hook')">후크 강화</button>
+      <button onclick="quickAction('shorten')">길이 줄이기</button>
+      <button onclick="quickAction('transition')">전환 추천</button>
+      <button onclick="quickAction('sfx')">효과음 큐 추가</button>
+      <button onclick="quickAction('source')">출처 칸 표시</button>
+      <button onclick="alignCaptions()">🎙 자막 정렬(faster-whisper)</button>
+      <button onclick="cutCandidates()">✂️ 컷 후보 추출</button>
+    </div>
+    <p class="note" style="margin-top:12px">CapCut도 EditPilot·Auto Cut·AI 스크립트로 에이전트 편집을 지원해.
+    우리 차별점은 계정별 템플릿·성장 지표, 레퍼런스 구조, 출처/소스 게이트, dot 검증 루프를 원고에 박는 것.</p>`;
+  }else if(tab==='pages'){
+    p.innerHTML=`<h3>${kind==='card'?'페이지':'장면'}</h3>`+items().map((s,i)=>{
+      const set=cardSets.find(c=>c.slug===proj);
+      const thumb=kind==='card'?(set&&set.slides[i]?`<img src="${set.slides[i]}">`:''):(s.poster?`<img src="${esc(s.poster)}">`:'');
+      const title=kind==='card'?(s.headline||s.title||[s.type]).join(' '):(s.caption||s.type);
+      const meta=kind==='card'?s.type:`${s.type} · ${(s.dur||0).toFixed(1)}초 · ${s.transition||''}`;
+      return `<div class="item ${i===idx?'on':''}" onclick="idx=${i};render()">${thumb}
+        <div><div class="t">${i+1}. ${esc(String(title).slice(0,42))}</div><div class="m">${esc(meta)}</div></div></div>`;
+    }).join('');
+  }else if(tab==='layers'){
+    p.innerHTML='<h3>레이어</h3>'+layersOf(it).map(([k,t,m])=>
+      `<div class="layer ${selLayer===k?'on':''}" onclick="selectLayer('${k}')"><span>${t}</span><span class="m">${esc(m)}</span></div>`).join('')
+      +'<p class="note">레이어 값은 오른쪽 속성 패널에서, 위치는 캔버스 드래그로 편집해.</p>';
+  }else if(tab==='text'){
+    p.innerHTML=`<h3>텍스트</h3><p class="note">
+      헤드라인은 2줄, 키워드 1덩어리만 반전(*…*), 자막은 한 화면 2~3단어, 여백 90px, 얼굴 가리지 않기.
+      현재 텍스트는 오른쪽에서 바로 고치고 캔버스에서 드래그해.</p>`;
+  }else if(tab==='media'){
+    p.innerHTML=`<h3>미디어</h3><p class="note">
+      소스 우선순위: 실제 캡처 &gt; 공식 &gt; 스톡 &gt; 데이터 시각화 &gt; 생성(표기 필수, 1/3 초과 게이트 실패).
+      ${kind==='card'?`현재 이미지: <code>${esc(it.image||'슬롯 비어 있음')}</code>`:'장면 소스: '+esc(it.source||'미기재')}</p>`;
+  }else if(tab==='fx'){
+    p.innerHTML='<h3>효과</h3>'+(kind==='reel'
+      ?'<p class="note">컷 전환 (현재 장면에 적용)</p>'
+       +TRANSITIONS.map(t=>`<span class="chip ${it.transition===t?'on':''}" onclick="setTrans('${t}')">${t}</span>`).join('')
+      :'<p class="note">카드 레이아웃 (현재 페이지에 적용)</p>'
+       +LAYOUTS.map(t=>`<span class="chip ${it.type===t?'on':''}" onclick="snap();cur().type='${t}';render()">${t}</span>`).join(''));
+  }else{
+    p.innerHTML=`<h3>오디오</h3><p class="note">
+      ${kind==='reel'?`BGM ${esc(doc.bgm||'')} · ${esc(doc.bpm||'')}BPM · -14 LUFS, 보이스 아래 20dB 덕킹.
+        현재 장면 효과음: ${esc((it.sfx||[]).map(s=>s.name).join(', ')||'없음')}`
+      :'카드뉴스는 오디오가 없어. 릴스 프로젝트를 열면 보이스·효과음·BGM을 다뤄.'}</p>
+      ${kind==='reel'?`<div class="quick">${['pop','whoosh','ding','boom','riser','chaching'].map(s=>
+        `<button onclick="addSfx('${s}')">+ ${s}</button>`).join('')}</div>`:''}`;
+  }
+}
+async function agentDraft(keepDoc){
+  const body={kind:$('#ag-kind').value,account:$('#ag-account').value,
+    topic:$('#ag-topic').value,requirements:$('#ag-req').value,
+    discussion:$('#ag-disc').value,sequence:$('#ag-seq').value};
+  if(!body.topic.trim()){msg('주제를 먼저 적어줘');return;}
+  const r=await api('/api/agent/draft',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(body)});
+  snap();
+  if(keepDoc && r.kind===kind){
+    doc.discussion=body.discussion;doc.requirements=body.requirements;
+    doc.agent_notes=r.notes;agentNotes=r.notes;
+    msg('논의 결과만 현재 원고에 반영했어 — 장면은 그대로, 수동 편집 계속 가능');
+  }else{
+    kind=r.kind;doc=r.doc;idx=0;agentNotes=r.notes;
+    proj='(에이전트 초안)';$('#mode').textContent=kind==='card'?'카드뉴스 · 페이지':'릴스 · 타임라인';
+    msg('템플릿 초안 생성됨 — 적용 규칙은 왼쪽 메모, 출처·CTA 자료는 검증 차단 사유라 직접 채워야 해');
+  }
+  render();
+}
+function quickAction(a){
+  const it=cur();snap();
+  if(a==='hook'&&kind==='reel'){
+    it.hook=it.hook||{badge:'',keyword:'',lines:[]};
+    if(!/\?/.test(it.caption))it.caption=it.caption.replace(/[.!。]?$/,'?');
+    msg('후크를 질문형으로 바꿨어 — 숫자·조건은 출처 칸에서 확인');
+  }else if(a==='shorten'&&kind==='reel'){
+    it.dur=Math.max(1.8,+(it.dur*0.8).toFixed(1));msg('장면 길이를 20% 줄였어: '+it.dur+'초');
+  }else if(a==='transition'&&kind==='reel'){
+    const prev=items()[idx-1]?.transition;
+    it.transition=TRANSITIONS.find(t=>t!==prev&&t!==it.transition&&t!=='none')||'slide';
+    msg('앞 장면과 겹치지 않는 전환 추천: '+it.transition);
+  }else if(a==='sfx'&&kind==='reel'){
+    it.sfx=it.sfx||[];it.sfx.push({at:0.1,name:idx===0?'boom':'pop'});
+    msg('효과음 큐 추가됨');
+  }else if(a==='source'){
+    if(kind==='reel')it.source=it.source||'출처 확인 필요';
+    else it.evidence_source=it.evidence_source||'출처 확인 필요';
+    msg('출처 칸을 표시했어 — 실제 캡처/공식 수치로 교체해야 게이트 통과');
+  }else{history.pop();msg('이 액션은 릴스 장면에서 쓸 수 있어');return;}
+  render();
+}
+async function alignCaptions(){
+  if(kind!=='reel'||proj.startsWith('(')){msg('저장된 릴스 프로젝트에서 실행해');return;}
+  if(!await save())return;
+  const r=await api('/api/reels/align',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({example:proj})});
+  if(r.error){msg('정렬 실패: '+r.error);return;}
+  msg('자막 정렬 실행 중… (장면당 약 4초)');
+  const t=setInterval(async()=>{const js=await api('/api/jobs');
+    const j=js.find(x=>x.id===r.id);
+    if(j&&j.status!=='running'){clearInterval(t);
+      msg(j.status==='done'?'정렬 완료 → out/'+proj+'-aligned.json (매칭률 낮은 장면은 구절 하향 표시)':'정렬 실패: '+j.log.slice(-200));}},3000);
+}
+async function cutCandidates(){
+  const rel=prompt('컷 후보를 뽑을 미디어 경로 (agent-room 기준)','reels-pipeline/out/ram-v7.mp4');
+  if(!rel)return;msg('컷 후보 추출 중…');
+  const r=await api('/api/tools/cut-candidates',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:rel})});
+  if(r.error){msg('실패: '+r.error);return;}
+  msg(`후보: 무음 ${r.silence_cuts.length}곳 · 장면 경계 ${r.scene_cuts.length}곳 (${r.scene_cuts.join(', ')}s) — 자동 확정 아님, 승인 후 적용`);
+}
+function addSfx(name){snap();const it=cur();it.sfx=it.sfx||[];it.sfx.push({at:0.1,name});render();}
+function field(label,val,oninput,area){
+  return `<label>${label}</label>${area
+    ?`<textarea onfocus="snap()" oninput="${oninput}">${esc(val)}</textarea>`
+    :`<input value="${esc(val)}" onfocus="snap()" oninput="${oninput}">`}`;
+}
+function renderProps(){
+  const it=cur(),p=$('#props');
+  if(kind==='card'){
+    const head=(it.headline||it.title||[]).join('\n');
+    p.innerHTML=`<h3>속성 — ${idx+1}페이지 · ${esc(it.type)}</h3>`
+      +(it.badge!==undefined?field('배지',it.badge,`cur().badge=this.value`):'')
+      +field('헤드라인 (줄바꿈=줄, *키워드* 반전)',head,
+        `(()=>{const v=this.value.split('\\n');if(cur().headline!==undefined)cur().headline=v;else cur().title=v;refreshDraft();})()`,1)
+      +(it.formula!==undefined?field('계산식',it.formula,`cur().formula=this.value`):'')
+      +(it.result!==undefined?field('결과 숫자',it.result,`cur().result=this.value`):'')
+      +field('본문/노트',it.body||it.note||'',
+        `(()=>{if(cur().body!==undefined)cur().body=this.value;else cur().note=this.value;refreshDraft();})()`,1)
+      +(it.tag!==undefined?field('태그',it.tag,`cur().tag=this.value`):'')
+      +field('이미지 경로 (실제 캡처 슬롯)',it.image||'',`cur().image=this.value`)
+      +field('출처',it.evidence_source||'',`cur().evidence_source=this.value`,1)
+      +`<label>캡션 (게시문)</label><textarea onfocus="snap()" oninput="doc.caption=this.value">${esc(doc.caption||'')}</textarea>`;
+  }else{
+    p.innerHTML=`<h3>속성 — 장면 ${idx+1} · ${esc(it.type)}</h3>`
+      +field('자막',it.caption||'',`cur().caption=this.value;renderCanvasCap()`,1)
+      +field('강조 단어 (쉼표 구분)',(it.emphasis||[]).join(', '),
+        `cur().emphasis=this.value.split(',').map(s=>s.trim()).filter(Boolean)`)
+      +(it.hook?field('후크 문구 (줄바꿈=줄)',(it.hook.lines||[]).join('\n'),
+        `cur().hook.lines=this.value.split('\\n');renderCanvas()`,1):'')
+      +`<label>컷 전환</label><select onchange="setTrans(this.value)">
+        ${[...new Set([it.transition,...TRANSITIONS].filter(Boolean))].map(t=>`<option ${it.transition===t?'selected':''}>${t}</option>`).join('')}</select>`
+      +field('장면 길이(초)',it.dur||'',`cur().dur=parseFloat(this.value)||cur().dur;renderFoot()`)
+      +field('출처',it.source||'',`cur().source=this.value`,1)
+      +`<label>게시 캡션</label><textarea onfocus="snap()" oninput="doc.post_caption=this.value">${esc(doc.post_caption||'')}</textarea>`;
+  }
+}
+function refreshDraft(){if(kind!=='card'||!draftPreview)return;const it=cur();
+  const h=document.querySelector('.canvas .hook'),c=document.querySelector('.canvas .cap');
+  if(h)h.innerHTML=(it.headline||it.title||[]).join('<br>').replace(/\*([^*]+)\*/g,'<span style="color:var(--acc)">$1</span>');
+  if(c)c.textContent=it.body||it.note||'';}
+function selectLayer(k){selLayer=k;tab='layers';render();msg('레이어 선택: '+k);}
+function renderCanvasCap(){const c=document.querySelector('.canvas .cap');if(c)c.textContent=cur().caption||'';}
+function setTrans(t){snap();cur().transition=t;render();}
+/* 수동 편집: 추가/복제/분할/삭제 + 드래그 순서·길이 */
+function addItem(){snap();const it=JSON.parse(JSON.stringify(cur()));
+  if(kind==='reel'){it.caption='새 장면 자막';it.type='media';delete it.hook;}
+  items().splice(idx+1,0,it);idx++;render();msg('장면 추가됨');}
+function dupItem(){snap();items().splice(idx+1,0,JSON.parse(JSON.stringify(cur())));idx++;render();}
+function splitItem(){if(kind!=='reel'){msg('분할은 릴스 타임라인에서');return;}
+  snap();const it=cur(),half=+(it.dur/2).toFixed(1);
+  const b=JSON.parse(JSON.stringify(it));it.dur=half;b.dur=+(it.dur).toFixed(1);
+  items().splice(idx+1,0,b);render();msg('장면을 둘로 나눴어');}
+function delItem(){if(items().length<2){msg('마지막 장면은 못 지워');return;}
+  snap();items().splice(idx,1);idx=Math.max(0,idx-1);render();msg('삭제됨 — Cmd+Z 되돌리기');}
+function bindDrag(el,i){
+  el.draggable=true;
+  el.ondragstart=e=>{e.dataTransfer.setData('text/plain',i);el.classList.add('drag');};
+  el.ondragend=()=>el.classList.remove('drag');
+  el.ondragover=e=>e.preventDefault();
+  el.ondrop=e=>{e.preventDefault();const from=+e.dataTransfer.getData('text/plain');
+    if(from===i)return;snap();const [m]=items().splice(from,1);items().splice(i,0,m);idx=i;render();
+    msg('순서 변경됨');};
+}
+function renderFoot(){
+  const f=$('#foot');
+  const tools=`<span class="tools">
+    <button onclick="addItem()">+ 추가</button><button onclick="dupItem()">복제</button>
+    ${kind==='reel'?'<button onclick="splitItem()">분할</button>':''}
+    <button onclick="delItem()">삭제</button></span>`;
+  if(kind==='card'){
+    const set=cardSets.find(c=>c.slug===proj);
+    f.innerHTML=`<div class="ruler"><span>페이지 스트립 — 드래그로 순서 변경</span>${tools}
+      <span>${items().length}장 · 1080×1350</span></div>
+    <div class="strip">${items().map((s,i)=>
+      `<div class="page ${i===idx?'on':''}" data-i="${i}" onclick="idx=${i};render()">
+       ${set&&set.slides[i]?`<img src="${set.slides[i]}">`:`<div class="ph">${esc(s.type)}</div>`}
+       <span>${i+1}</span></div>`).join('')}</div>`;
+  }else{
+    const total=items().reduce((a,s)=>a+(s.dur||0),0);
+    f.innerHTML=`<div class="ruler"><span>타임라인 — 드래그 순서 · 오른쪽 끝 드래그 길이</span>${tools}
+      <span>총 ${total.toFixed(1)}초 · 1080×1920</span></div>
+    <div class="tl">${items().map((s,i)=>
+      `<div class="blk ${i===idx?'on':''}" data-i="${i}" style="width:${Math.max(96,(s.dur||3)*30)}px" onclick="idx=${i};render()">
+       ${s.poster?`<img src="${esc(s.poster)}" alt="">`:''}
+       <div class="t">${i+1} ${esc(s.type)} · ${(s.dur||0).toFixed(1)}s</div>
+       <div class="m">${esc(s.caption||'')}</div><div class="m">${esc(s.transition||'')}</div>
+       <div class="grip" data-grip="${i}"></div></div>`).join('')}</div>`;
+    f.querySelectorAll('[data-grip]').forEach(g=>g.onpointerdown=e=>{
+      e.preventDefault();e.stopPropagation();snap();
+      const i=+g.dataset.grip,sx=e.clientX,od=items()[i].dur||3;
+      const move=ev=>{items()[i].dur=Math.max(1.2,+(od+(ev.clientX-sx)/30).toFixed(1));
+        g.parentElement.style.width=Math.max(96,items()[i].dur*30)+'px';
+        g.parentElement.querySelector('.t').textContent=`${i+1} ${items()[i].type} · ${items()[i].dur.toFixed(1)}s`;};
+      const up=()=>{removeEventListener('pointermove',move);removeEventListener('pointerup',up);render();};
+      addEventListener('pointermove',move);addEventListener('pointerup',up);});
+  }
+  f.querySelectorAll('[data-i]').forEach(el=>bindDrag(el,+el.dataset.i));
+}
+/* 프리뷰 재생: 장면 길이에 맞춰 넘기며 진행바 표시 */
+function stopPlay(){if(playing){clearInterval(playing.t);playing=null;$('#play').textContent='▶ 프리뷰 재생';$('#playfill').style.width='0';}}
+function togglePlay(){
+  if(playing){stopPlay();return;}
+  if(kind==='card'){msg('카드뉴스는 페이지 넘김으로 확인해');return;}
+  let t=items().slice(0,idx).reduce((a,s)=>a+(s.dur||0),0);
+  const total=items().reduce((a,s)=>a+(s.dur||0),0);
+  $('#play').textContent='⏸ 정지';
+  playing={t:setInterval(()=>{
+    t+=0.1;let acc=0,ni=items().length-1;
+    for(let i=0;i<items().length;i++){acc+=items()[i].dur||0;if(t<acc){ni=i;break;}}
+    $('#playfill').style.width=Math.min(100,t/total*100)+'%';
+    if(ni!==idx){idx=ni;render();}
+    if(t>=total)stopPlay();
+  },100)};
+}
+async function save(){
+  if(proj.startsWith('(')){msg('에이전트 초안은 먼저 새 이름으로 저장해');return false;}
+  const url=kind==='card'?`/api/cards/${proj}/manuscript`:`/api/reels/${proj}/manuscript`;
+  const r=await api(url,{method:'PUT',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({text:JSON.stringify(doc,null,2)})});
+  if(r.ok){setDirty(false);try{localStorage.removeItem('studio-autosave');}catch(e){}}msg(r.ok?'저장 완료 (백업 '+r.backup+')':'오류: '+r.error);
+  return r.ok;
+}
+async function saveAs(){
+  const name=prompt('새 프로젝트 이름 (영문/숫자/-)',kind==='reel'?'agent-reel-new':'agent-card-new');
+  if(!name)return;
+  const r=await api('/api/projects/new',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({kind,name,doc})});
+  if(!r.ok){msg('저장 실패: '+r.error);return;}
+  if(kind==='reel')reelNames.push(name);else cardSets=await api('/api/cards');
+  proj=name;buildProjectSelect(kind+':'+name);
+  msg('새 프로젝트로 저장됨: '+name+' — 이제 저장/검증/렌더 가능');render();
+}
+async function validate(){
+  if(kind==='reel'){
+    if(!await save())return;
+    const r=await api('/api/reels/validate',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({example:proj})});
+    msg(r.ok?'검증 게이트 통과':'검증 실패: '+r.log.slice(-260));
+  }else msg('카드는 내보내기 렌더 시 이미지·출처 게이트가 검증해.');
+}
+async function exportRender(){
+  if(!await save())return;
+  const url=kind==='card'?`/api/cards/${proj}/render`:'/api/reels/render';
+  const body=kind==='card'?undefined:JSON.stringify({composition:proj});
+  await api(url,{method:'POST',headers:{'Content-Type':'application/json'},body});
+  msg('렌더 실행 중…');
+  const t=setInterval(async()=>{
+    const js=await api('/api/jobs');
+    if(js[0]&&js[0].status!=='running'){
+      clearInterval(t);
+      msg(js[0].status==='done'?'렌더 완료':'렌더 실패: '+js[0].log.slice(-220));
+    }},2500);
+}
+init();
+</script></body></html>

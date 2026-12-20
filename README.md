@@ -1,1 +1,17 @@
 # jarvis-content-studio
+
+Agent-operated card-news and short-form video editing studio.
+
+- `studio/` - local web studio and unified editor (agent draft + manual editing on one page)
+- `reels-pipeline/` - Remotion-based reels pipeline (captions, transitions, sound, voice)
+- `framework-v3/` - card-news rendering framework
+
+## Run
+
+```bash
+cd studio && python3 server.py  # http://localhost:8770
+```
+
+## License
+
+MIT. Third-party components keep their own licenses (e.g. Remotion, fonts).

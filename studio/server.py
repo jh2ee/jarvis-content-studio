@@ -1,0 +1,466 @@
+#!/usr/bin/env python3
+"""통합 스튜디오 서버 — 카드뉴스(framework-v3) + 릴스(reels-pipeline)를
+하나의 로컬 서버에서 사이드바 UI로 제공한다.
+
+실행: python3 server.py [--port 8770]
+접속: http://localhost:8770
+의존성: Python 표준 라이브러리만.
+"""
+import argparse, json, mimetypes, os, re, subprocess, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote, urlparse
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+AGENT = os.path.dirname(ROOT)
+CARDS = os.path.join(AGENT, "framework-v3")
+REELS = os.path.join(AGENT, "reels-pipeline")
+MOUNTS = {"/cards-fw/": CARDS, "/reels/": REELS,
+          "/gallery/": os.path.join(AGENT, "gallery-reel")}
+JOBS = {}
+JOB_SEQ = [0]
+LOCK = threading.Lock()
+
+
+def safe_join(base, rel):
+    p = os.path.normpath(os.path.join(base, rel))
+    return p if p == base or p.startswith(base + os.sep) else None
+
+
+def list_cards():
+    out = []
+    prod = os.path.join(CARDS, "produced", "cards")
+    manu = os.path.join(CARDS, "manuscripts", "cards")
+    slugs = sorted(os.listdir(prod)) if os.path.isdir(prod) else []
+    for slug in slugs:
+        d = os.path.join(prod, slug)
+        if not os.path.isdir(d):
+            continue
+        slides = sorted(f for f in os.listdir(d) if re.match(r"slide-\d+\.png$", f))
+        account = ""
+        mp = os.path.join(d, "manuscript.json")
+        if os.path.exists(mp):
+            try:
+                account = "@" + json.load(open(mp)).get("account", "")
+            except Exception:
+                pass
+        out.append({
+            "slug": slug, "account": account,
+            "slides": [f"/cards-fw/produced/cards/{slug}/{s}" for s in slides],
+            "preview": f"/cards-fw/produced/cards/{slug}/preview.jpg",
+            "has_manuscript": os.path.exists(mp),
+        })
+    return out
+
+
+def list_reels():
+    ex = os.path.join(REELS, "examples")
+    outd = os.path.join(REELS, "out")
+    examples = sorted(f[:-5] for f in os.listdir(ex) if f.endswith(".json")) if os.path.isdir(ex) else []
+    videos = []
+    if os.path.isdir(outd):
+        for f in sorted(os.listdir(outd)):
+            if f.endswith(".mp4"):
+                p = os.path.join(outd, f)
+                videos.append({"name": f, "url": f"/reels/out/{f}",
+                               "mb": round(os.path.getsize(p) / 1e6, 1)})
+    return {"examples": examples, "videos": videos}
+
+
+def list_docs():
+    docs = []
+    for base, prefix in [(os.path.join(REELS, "docs"), "릴스"), (CARDS, "카드")]:
+        if not os.path.isdir(base):
+            continue
+        for f in sorted(os.listdir(base)):
+            if f.endswith(".md"):
+                docs.append({"group": prefix, "name": f,
+                             "path": os.path.relpath(os.path.join(base, f), AGENT)})
+    return docs
+
+
+def atomic_write(path, text):
+    """원자적 저장 + 타임스탬프 백업 이력(최근 10개 유지).
+    단일 .bak 덮어쓰기는 실수 복구가 1단계뿐이라 소비자 신뢰 항목 감점이었다."""
+    if os.path.exists(path):
+        bak = path + "." + time.strftime("%Y%m%d-%H%M%S") + ".bak"
+        with open(path) as f:
+            old = f.read()
+        with open(bak, "w") as f:
+            f.write(old)
+        baks = sorted(f for f in os.listdir(os.path.dirname(path))
+                      if f.startswith(os.path.basename(path) + ".")
+                      and f.endswith(".bak"))
+        for stale in baks[:-10]:
+            os.remove(os.path.join(os.path.dirname(path), stale))
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def run_job(name, cmd, cwd):
+    with LOCK:
+        JOB_SEQ[0] += 1
+        jid = str(JOB_SEQ[0])
+    JOBS[jid] = {"id": jid, "name": name, "status": "running",
+                 "started": time.strftime("%H:%M:%S"), "log": ""}
+    def work():
+        try:
+            r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=1800)
+            JOBS[jid]["status"] = "done" if r.returncode == 0 else "failed"
+            JOBS[jid]["log"] = (r.stdout + r.stderr)[-4000:]
+        except Exception as e:
+            JOBS[jid]["status"] = "failed"
+            JOBS[jid]["log"] = str(e)
+    threading.Thread(target=work, daemon=True).start()
+    return JOBS[jid]
+
+
+def agent_draft(body):
+    """요구사항+논의 결과 -> 원고 초안. 템플릿 시퀀스와 편집 규칙을 적용하는
+    로컬 규칙 기반 생성기다 (LLM 호출 아님을 UI에 명시). 생성 후 같은
+    페이지에서 수동 편집하는 것이 전제라, 출처·CTA 자료처럼 사람이 채워야
+    하는 칸은 게이트가 막도록 비워 두거나 '확인 필요'로 표시한다."""
+    kind = body.get("kind", "reel")
+    topic = (body.get("topic") or "새 주제").strip()
+    req = (body.get("requirements") or "").strip()
+    disc = (body.get("discussion") or "").strip()
+    account = (body.get("account") or "@example-ai").strip()
+    seq_name = body.get("sequence") or "tool-failure"
+    notes, text_all = [], topic + " " + req + " " + disc
+    nums = re.findall(r"\d[\d,.]*\s*(?:만\s*원|원|GB|B|%|개|초|일|년)?", text_all)
+    m = re.search(r"댓글[^'\"]*['\"]([^'\"]{1,12})['\"]|키워드\s*[:：]?\s*(\S{1,12})", text_all)
+    keyword = (m.group(1) or m.group(2)) if m else "자료"
+    trans_pref = None
+    if "하드컷" in disc or "hard-cut" in disc:
+        trans_pref = "hard-cut"; notes.append("논의 반영: 전환 하드컷 선호")
+    elif "디졸브" in disc or "dissolve" in disc:
+        trans_pref = "dissolve"; notes.append("논의 반영: 전환 디졸브 선호")
+    short = any(w in text_all for w in ("짧게", "30초", "숏폼"))
+    if short: notes.append("논의 반영: 짧은 길이로 장면 축소")
+    if "보이스" in text_all or "음성" in text_all:
+        notes.append("보이스 포함 전제: 자막 2~3단어, -14 LUFS, 음악 20dB 덕킹")
+    if disc:
+        notes.append(f"dot/뮤즈뇽 논의 {len([l for l in disc.splitlines() if l.strip()])}줄을 원고 메모에 첨부")
+    notes.append("적용한 규칙: 템플릿 시퀀스 구조, 후크 숫자 추출, 전환 선호, 길이 축소, CTA 키워드")
+    notes.append("반영하지 못한 요청: 자유문 요구사항의 문장 단위 이해는 안 됨 — 대본 문장은 수동 편집 필요")
+    notes.append("검증 차단 이유: 출처 확인 필요 칸, 실제 캡처 슬롯, CTA 자료 미준비")
+    hook_num = nums[0].strip() if nums else ""
+    if kind == "card":
+        # 렌더러(framework-v3/src/render.py) 스키마와 동일하게 생성한다.
+        # 의도한 차단만 남긴다: 이미지 슬롯·출처/확인일 미입력.
+        # (스키마 필드 누락으로 렌더가 막히면 초안→수동편집 흐름이 끊긴다)
+        kw = [w for w in re.split(r"\s+", topic) if len(w) >= 2][:3] or ["주제"]
+        base = {"image": "", "claim_keywords": kw,
+                "evidence_source": "출처 확인 필요", "checked_at": "",
+                "asset_kind": "캡처슬롯"}
+        slides = [
+            {**base, "type": "cover_photo", "badge": account,
+             "headline": [topic[:26], f"*{hook_num}*" if hook_num else "*핵심 숫자* 확인"]},
+            {**base, "type": "compare", "title": ["비교하면", "*차이*가 보인다"],
+             "left": {"label": "A안", "value": "확인 필요", "rows": ["기준 확인 필요"]},
+             "right": {"label": "B안", "value": "확인 필요", "rows": ["기준 확인 필요"]},
+             "verdict": req[:120] or "비교 기준과 조건을 적어줘"},
+            {**base, "type": "calc", "title": ["숫자로", "*계산*해보면"],
+             "formula": hook_num or "숫자 입력", "result": "확인 필요",
+             "bars": [{"label": "기준", "value": 1, "display": "확인 필요"}],
+             "note": "조건(소득·기간·버전)을 같은 장에 병기"},
+            {**base, "type": "steps", "title": ["순서는", "*3단계*"],
+             "items": [{"title": "1단계 확인", "sub": "조건부터"},
+                       {"title": "2단계 실행", "sub": "순서대로"},
+                       {"title": "3단계 검증", "sub": "결과 확인"}]},
+            {**base, "type": "check", "title": ["하기 전에", "*체크*"],
+             "items": [{"mark": "check", "title": "조건 확인", "sub": "자격·한도"},
+                       {"mark": "warn", "title": "마감 확인", "sub": "날짜·시각"},
+                       {"mark": "warn", "title": "주의사항 확인", "sub": "불이익·제한"}],
+             "note": "조건·마감·주의사항을 체크리스트로"},
+            {**base, "type": "cta", "keyword": keyword,
+             "post": "이라고 남기면 자료 보내줄게 (자료 준비 전 게시 금지)"},
+        ]
+        doc = {"account": account.lstrip("@"), "topic": topic,
+               "caption": f"댓글에 '{keyword}' 남기면 자료 보내줄게.\n\n{topic}",
+               "slides": slides, "agent_notes": notes, "discussion": disc,
+               "requirements": req}
+        return {"kind": kind, "doc": doc, "notes": notes,
+                "suggested_name": "agent-card-" + time.strftime("%m%d-%H%M")}
+    tpl = {}
+    tp = os.path.join(REELS, "templates", "templates.json")
+    if os.path.exists(tp):
+        tpl = json.load(open(tp))
+    seq = tpl.get("sequences", {}).get(seq_name) or \
+        ["hook-loss", "evidence-capture", "chart-limit", "warning-check", "cta-keyword"]
+    if short and len(seq) > 5:
+        seq = seq[:4] + [seq[-1]]
+    role_caption = {
+        "hook-loss": f"{topic} — {hook_num + ' ' if hook_num else ''}왜 다를까요?",
+        "evidence-capture": "실제 화면으로 확인해볼게요",
+        "chart-limit": "한도와 비교하면 이 정도예요",
+        "compare-vs": "둘을 나란히 놓으면 차이가 보여요",
+        "counter-reveal": f"그래서 최대 {hook_num or '숫자'}까지예요",
+        "warning-check": "하기 전에 조건부터 확인하세요",
+        "cta-keyword": f"댓글에 '{keyword}' 남기면 자료 보내드릴게요",
+        "substitute-loop": "유료 대신 이걸로 바꿔보세요",
+        "venue-beat": "현장 분위기는 이래요",
+        "deadline-banner": "마감 전에 확인하세요",
+    }
+    scenes = []
+    for i, tname in enumerate(seq):
+        t = tpl.get("templates", {}).get(tname, {})
+        stype = re.split(r"[|(\s]", t.get("scene", "media"))[0] or "media"
+        dur = t.get("dur", [3, 4]); dur = round(sum(dur) / len(dur), 1)
+        sc = {"type": stype, "template": tname,
+              "caption": role_caption.get(tname, topic),
+              "dur": max(2.0, dur - 0.7) if short else dur,
+              "transition": trans_pref or t.get("transition", "slide"),
+              "sfx": [{"at": 0.1, "name": s} for s in t.get("sfx", ["pop"])[:2]],
+              "source": "출처 확인 필요 — 실제 캡처/공식 수치로 교체",
+              "emphasis": [hook_num] if hook_num else []}
+        if stype == "hook":
+            sc["hook"] = {"badge": account, "keyword": hook_num,
+                          "lines": [topic[:18], f"*{hook_num}*" if hook_num else "왜 다를까요?"]}
+        if stype == "counter":
+            sc["counter"] = {"value": hook_num or "0", "sub": "조건 병기 필요 (소득·기간·버전)"}
+        if stype == "cta":
+            sc["cta"] = {"keyword": keyword}
+            sc.pop("source", None)
+        sc["voice_text"] = sc["caption"]
+        if len(sc["caption"]) > 42:
+            notes.append(f"장면 {i+1} 자막 {len(sc['caption'])}자 — 2~3단어씩 끊어 읽히는지 확인")
+        scenes.append(sc)
+    # 전환 단조로움 게이트(같은 전환 3회 초과) 방지: 선호 전환은 절반만 유지
+    if trans_pref:
+        alt = ["zoom-punch", "whip", "flash", "slide"]
+        for i, sc in enumerate(scenes[1:], 1):
+            if i % 2 == 0:
+                sc["transition"] = alt[i % len(alt)]
+    hook_variants = [
+        f"{topic} — {hook_num + ' ' if hook_num else ''}왜 다를까요?",
+        f"{hook_num + ' ' if hook_num else ''}모르면 손해인 {topic}",
+        f"{topic}, 30초 안에 정리해드릴게요"]
+    notes.append("후크 후보 3종을 hook_variants에 넣음 — 첫 장면과 비교해 골라줘")
+    doc = {"id": "agent-draft", "hook_variants": hook_variants, "account": account, "title": topic,
+           "bgm": "bgm/loop-120bpm.wav", "bpm": 120,
+           "caption_style": "karaoke-pop", "cta_material_ready": False,
+           "post_caption": f"댓글에 '{keyword}' 남기면 자료 보내드릴게요.\n\n{topic}",
+           "scenes": scenes, "agent_notes": notes, "discussion": disc,
+           "requirements": req, "sequence": seq_name}
+    return {"kind": kind, "doc": doc, "notes": notes,
+            "suggested_name": "agent-reel-" + time.strftime("%m%d-%H%M")}
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_file(self, path):
+        if not path or not os.path.isfile(path):
+            return self.send_json({"error": "not found"}, 404)
+        ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        size = os.path.getsize(path)
+        rng = self.headers.get("Range")
+        start, end = 0, size - 1
+        if rng:
+            m = re.match(r"bytes=(\d*)-(\d*)", rng)
+            if m:
+                if m.group(1):
+                    start = int(m.group(1))
+                if m.group(2):
+                    end = min(int(m.group(2)), size - 1)
+        self.send_response(206 if rng else 200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if rng:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        with open(path, "rb") as f:
+            f.seek(start)
+            left = end - start + 1
+            while left > 0:
+                chunk = f.read(min(65536, left))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
+    def body_json(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n) or b"{}")
+
+    def do_GET(self):
+        path = unquote(urlparse(self.path).path)
+        if path in ("/", "/index.html"):
+            return self.send_file(os.path.join(ROOT, "index.html"))
+        if path == "/editor":
+            return self.send_file(os.path.join(ROOT, "editor.html"))
+        if path == "/api/health":
+            fw = os.path.join(AGENT, ".venv-fw", "bin", "python")
+            return self.send_json({"ok": True,
+                "align_available": os.path.exists(fw),
+                "projects": {"cards": len(list_cards()),
+                             "reels": len(list_reels()["examples"])}})
+        if path == "/api/overview":
+            cards, reels = list_cards(), list_reels()
+            return self.send_json({
+                "cards": len(cards), "card_slides": sum(len(c["slides"]) for c in cards),
+                "reel_examples": len(reels["examples"]), "reel_videos": len(reels["videos"]),
+                "docs": len(list_docs())})
+        if path == "/api/cards":
+            return self.send_json(list_cards())
+        m = re.match(r"^/api/cards/([\w-]+)/manuscript$", path)
+        if m:
+            p = os.path.join(CARDS, "produced", "cards", m.group(1), "manuscript.json")
+            if not os.path.exists(p):
+                return self.send_json({"error": "no manuscript"}, 404)
+            return self.send_json({"slug": m.group(1), "text": open(p).read()})
+        if path == "/api/reels":
+            return self.send_json(list_reels())
+        m = re.match(r"^/api/reels/([\w.-]+)/manuscript$", path)
+        if m:
+            p = os.path.join(REELS, "examples", m.group(1) + ".json")
+            if not os.path.exists(p):
+                return self.send_json({"error": "no manuscript"}, 404)
+            return self.send_json({"name": m.group(1), "text": open(p).read()})
+        if path == "/api/templates":
+            p = os.path.join(REELS, "templates", "templates.json")
+            return self.send_json(json.load(open(p)) if os.path.exists(p) else {})
+        if path == "/api/docs":
+            return self.send_json(list_docs())
+        if path == "/api/doc":
+            from urllib.parse import parse_qs
+            rel = parse_qs(urlparse(self.path).query).get("path", [""])[0]
+            p = safe_join(AGENT, rel)
+            if not p or not p.endswith(".md") or not os.path.isfile(p):
+                return self.send_json({"error": "not found"}, 404)
+            return self.send_json({"path": rel, "text": open(p).read()})
+        if path == "/api/jobs":
+            return self.send_json(sorted(JOBS.values(), key=lambda j: -int(j["id"])))
+        for prefix, base in MOUNTS.items():
+            if path.startswith(prefix):
+                return self.send_file(safe_join(base, path[len(prefix):]))
+        return self.send_json({"error": "not found"}, 404)
+
+    def do_PUT(self):
+        path = unquote(urlparse(self.path).path)
+        m = re.match(r"^/api/cards/([\w-]+)/manuscript$", path)
+        if m:
+            slug = m.group(1)
+            p = os.path.join(CARDS, "produced", "cards", slug, "manuscript.json")
+            if not os.path.exists(p):
+                return self.send_json({"error": "no manuscript"}, 404)
+            text = self.body_json().get("text", "")
+            try:
+                json.loads(text)
+            except Exception as e:
+                return self.send_json({"error": f"JSON 오류: {e}"}, 400)
+            atomic_write(p, text)
+            return self.send_json({"ok": True, "backup": "타임스탬프 백업(최근 10개)"})
+        m = re.match(r"^/api/reels/([\w.-]+)/manuscript$", path)
+        if m:
+            p = os.path.join(REELS, "examples", m.group(1) + ".json")
+            if not os.path.exists(p):
+                return self.send_json({"error": "no manuscript"}, 404)
+            text = self.body_json().get("text", "")
+            try:
+                json.loads(text)
+            except Exception as e:
+                return self.send_json({"error": f"JSON 오류: {e}"}, 400)
+            atomic_write(p, text)
+            return self.send_json({"ok": True, "backup": "타임스탬프 백업(최근 10개)"})
+        return self.send_json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        path = unquote(urlparse(self.path).path)
+        if path == "/api/agent/draft":
+            return self.send_json(agent_draft(self.body_json()))
+        if path == "/api/projects/new":
+            b = self.body_json(); kind, name, doc = b.get("kind"), b.get("name", ""), b.get("doc")
+            if not re.match(r"^[\w-]{1,60}$", name) or not isinstance(doc, dict):
+                return self.send_json({"error": "이름은 영문/숫자/- 만, doc 필요"}, 400)
+            if kind == "reel":
+                p = os.path.join(REELS, "examples", name + ".json")
+                if os.path.exists(p):
+                    return self.send_json({"error": "이미 있는 이름"}, 409)
+                doc["id"] = name
+                open(p, "w").write(json.dumps(doc, ensure_ascii=False, indent=2))
+            elif kind == "card":
+                d = os.path.join(CARDS, "produced", "cards", name)
+                if os.path.exists(d):
+                    return self.send_json({"error": "이미 있는 이름"}, 409)
+                os.makedirs(d)
+                open(os.path.join(d, "manuscript.json"), "w").write(
+                    json.dumps(doc, ensure_ascii=False, indent=2))
+            else:
+                return self.send_json({"error": "kind는 card|reel"}, 400)
+            return self.send_json({"ok": True, "kind": kind, "name": name})
+        m = re.match(r"^/api/cards/([\w-]+)/render$", path)
+        if m:
+            slug = m.group(1)
+            manu = os.path.join(CARDS, "produced", "cards", slug, "manuscript.json")
+            out = os.path.join(CARDS, "produced", "cards", slug)
+            if not os.path.exists(manu):
+                return self.send_json({"error": "no manuscript"}, 404)
+            job = run_job(f"카드 렌더 {slug}",
+                          [sys.executable, "src/render.py", manu, out], CARDS)
+            return self.send_json(job)
+        if path == "/api/reels/align":
+            name = self.body_json().get("example", "")
+            if not re.match(r"^[\w.-]+$", name):
+                return self.send_json({"error": "bad name"}, 400)
+            fw = os.path.join(AGENT, ".venv-fw", "bin", "python")
+            if not os.path.exists(fw):
+                return self.send_json({"error": "faster-whisper venv 없음 (.venv-fw)"}, 503)
+            job = run_job(f"자막 정렬 {name}",
+                          [fw, "scripts/align_manuscript.py",
+                           f"examples/{name}.json",
+                           "--out", f"out/{name}-aligned.json"], REELS)
+            return self.send_json(job)
+        if path == "/api/tools/cut-candidates":
+            rel = self.body_json().get("path", "")
+            p = safe_join(AGENT, rel)
+            if not p or not os.path.isfile(p) or \
+                    not p.lower().endswith((".mp4", ".mov", ".mp3", ".wav")):
+                return self.send_json({"error": "agent-room 안의 미디어 경로 필요"}, 400)
+            r = subprocess.run([sys.executable, "scripts/cut_candidates.py", p],
+                               cwd=REELS, capture_output=True, text=True,
+                               timeout=300)
+            if r.returncode != 0:
+                return self.send_json({"error": r.stderr[-500:]}, 500)
+            return self.send_json(json.loads(r.stdout))
+        if path == "/api/reels/validate":
+            name = self.body_json().get("example", "")
+            if not re.match(r"^[\w.-]+$", name):
+                return self.send_json({"error": "bad name"}, 400)
+            r = subprocess.run([sys.executable, "scripts/validate.py", f"examples/{name}.json"],
+                               cwd=REELS, capture_output=True, text=True, timeout=120)
+            return self.send_json({"ok": r.returncode == 0,
+                                   "log": (r.stdout + r.stderr)[-3000:]})
+        if path == "/api/reels/render":
+            comp = self.body_json().get("composition", "")
+            if not re.match(r"^[\w-]+$", comp):
+                return self.send_json({"error": "bad composition"}, 400)
+            # 렌더 후 -14 LUFS 정규화까지가 한 잡 (ram-v7 -19.1 LUFS 결함 재발 방지)
+            job = run_job(f"릴스 렌더+정규화 {comp}",
+                          ["bash", "-c",
+                           f"npx remotion render src/index.ts {comp} "
+                           f"out/{comp}-studio.mp4 --codec=h264 --crf=19 && "
+                           f"{sys.executable} scripts/finish_audio.py "
+                           f"out/{comp}-studio.mp4 out/{comp}-final.mp4"], REELS)
+            return self.send_json(job)
+        return self.send_json({"error": "not found"}, 404)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8770)
+    args = ap.parse_args()
+    print(f"통합 스튜디오: http://localhost:{args.port}  (카드 {CARDS} / 릴스 {REELS})")
+    ThreadingHTTPServer(("127.0.0.1", args.port), H).serve_forever()
