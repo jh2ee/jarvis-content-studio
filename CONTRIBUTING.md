@@ -31,3 +31,10 @@ All commits follow [Conventional Commits](https://www.conventionalcommits.org/):
   (approve / request changes) with evidence before merge.
 - Never commit secrets, `.env` values, personal data, real manuscripts,
   captures, or rendered media. See `.gitignore` and `.env.example`.
+
+## Reproducible environment
+
+- If a change adds or alters tooling, dependencies or runtime versions, update the
+  relevant environment files and [setup guide](ENVIRONMENT.md) in the same PR.
+- Run setup from a fresh clone and record the OS, runtime versions, editor smoke
+  checks, and whether the MP4 was actually rendered. Mark untested platforms.
