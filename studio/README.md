@@ -70,3 +70,21 @@ python3 server.py            # 기본 포트 8770
 훅, 웹 검색을 사용하지 않는 읽기 전용 실행으로 초안 JSON만 받는다.
 프로젝트의 출처·CTA 완료 상태는 모델이 바꾸지 못하며 렌더나 게시를 자동
 실행하지 않는다. **템플릿만 사용**은 이전 규칙 기반 생성이다.
+
+### CLI 에이전트에서 스튜디오 도구 사용
+
+이미 터미널에서 실행 중인 Codex/Claude Code는 스튜디오를 켜 둔 뒤 다음
+명령으로 프로젝트를 넘길 수 있다. 이 도구는 같은 컴퓨터의 스튜디오에만
+접속하고 원본을 덮어쓰거나 게시하지 않는다.
+
+```sh
+python -m studio.studioctl list
+python -m studio.studioctl read reel demo
+python -m studio.studioctl create reel water-bottle-draft /path/to/manuscript.json
+python -m studio.studioctl validate water-bottle-draft
+```
+
+`create`가 출력한 `editor` 링크를 열면 해당 프로젝트가 선택된다.
+새 작업에는 안전하게 별도 이름을 쓴다. 실제 소스 확인과 렌더는 에디터에서
+별도로 진행한다. 카드는 `create card …`로 추가하며 카드 검증은
+에디터의 렌더 단계에서 수행한다.
