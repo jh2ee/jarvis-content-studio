@@ -10,5 +10,8 @@ export const Root: React.FC = () => (
   <>
     <Composition id="demo" component={Reel} durationInFrames={totalFrames(demo as ReelProps)}
       fps={FPS} width={1080} height={1920} defaultProps={demo as ReelProps} />
+    <Composition id="studio-project" component={Reel} durationInFrames={totalFrames(demo as ReelProps)}
+      fps={FPS} width={1080} height={1920} defaultProps={demo as ReelProps}
+      calculateMetadata={({props}) => ({durationInFrames: totalFrames(props)})} />
   </>
 );
