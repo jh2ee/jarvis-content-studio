@@ -82,5 +82,33 @@ class StudioTest(unittest.TestCase):
         self.assertFalse(d["doc"]["cta_material_ready"])
 
 
+    def test_save_gate_warnings_and_timing(self):
+        # 저장 시점 게이트 경고 + 소재 1개 반복 생산 소요시간 측정
+        import time as _t
+        t0 = _t.time()
+        code, d = req("POST", "/api/agent/draft", {
+            "kind": "card", "topic": "테스트 소재", "account": "@example-money",
+            "requirements": "", "discussion": "", "sequence": "money-deadline"})
+        self.assertEqual(code, 200)
+        name = "sprint4-timing-test"
+        code, d2 = req("POST", "/api/projects/new",
+                       {"kind": "card", "name": name, "doc": d["doc"]})
+        self.assertIn(code, (200, 409))
+        code, d3 = req("PUT", f"/api/cards/{name}/manuscript",
+                       {"text": json.dumps(d["doc"], ensure_ascii=False)})
+        self.assertEqual(code, 200)
+        self.assertIn("warnings", d3)  # 출처·이미지 누락이 저장 시점에 보여야 함
+        self.assertTrue(len(d3["warnings"]) > 0)
+        elapsed = _t.time() - t0
+        print(f"\n[측정] 카드 소재 1개 초안→저장→게이트 경고: {elapsed:.2f}s")
+        self.assertLess(elapsed, 10)
+
+    def test_render_preserves_last_good(self):
+        # 렌더 명령이 tmp 파일에만 쓰고 성공 시에만 교체하는지 소스 검증
+        src = open(os.path.join(ROOT, "server.py")).read()
+        self.assertIn("-studio.tmp.mp4", src)
+        self.assertIn("-final.tmp.mp4", src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

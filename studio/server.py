@@ -98,6 +98,26 @@ def atomic_write(path, text):
     os.replace(tmp, path)
 
 
+def gate_warnings(kind, doc):
+    """저장 시점 게이트 경고(차단 아님). 렌더 시점에야 출처·CTA 누락을
+    발견하면 재작업이 커서, 저장 응답에 경고를 실어 에디터가 바로 보여준다.
+    최종 차단은 렌더/validate 게이트가 그대로 담당한다."""
+    w = []
+    if kind == "card":
+        for i, s in enumerate(doc.get("slides", []), 1):
+            if not s.get("image"):
+                w.append(f"슬라이드 {i}: 이미지 없음 (타이포 전용 금지)")
+            if s.get("type") != "cover_photo" and not s.get("evidence_source"):
+                w.append(f"슬라이드 {i}: 출처(evidence_source) 없음")
+    else:
+        if not doc.get("cta_material_ready"):
+            w.append("CTA 자료 미준비 — validate 게이트가 렌더를 막음")
+        for i, s in enumerate(doc.get("scenes", []), 1):
+            if not (s.get("source") or s.get("evidence_source")):
+                w.append(f"장면 {i}: 출처 표기 없음")
+    return w
+
+
 def run_job(name, cmd, cwd):
     with LOCK:
         JOB_SEQ[0] += 1
@@ -358,11 +378,12 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({"error": "no manuscript"}, 404)
             text = self.body_json().get("text", "")
             try:
-                json.loads(text)
+                doc = json.loads(text)
             except Exception as e:
                 return self.send_json({"error": f"JSON 오류: {e}"}, 400)
             atomic_write(p, text)
-            return self.send_json({"ok": True, "backup": "타임스탬프 백업(최근 10개)"})
+            return self.send_json({"ok": True, "backup": "타임스탬프 백업(최근 10개)",
+                                   "warnings": gate_warnings("card", doc)})
         m = re.match(r"^/api/reels/([\w.-]+)/manuscript$", path)
         if m:
             p = os.path.join(REELS, "examples", m.group(1) + ".json")
@@ -370,11 +391,12 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({"error": "no manuscript"}, 404)
             text = self.body_json().get("text", "")
             try:
-                json.loads(text)
+                doc = json.loads(text)
             except Exception as e:
                 return self.send_json({"error": f"JSON 오류: {e}"}, 400)
             atomic_write(p, text)
-            return self.send_json({"ok": True, "backup": "타임스탬프 백업(최근 10개)"})
+            return self.send_json({"ok": True, "backup": "타임스탬프 백업(최근 10개)",
+                                   "warnings": gate_warnings("reel", doc)})
         return self.send_json({"error": "not found"}, 404)
 
     def do_POST(self):
@@ -451,9 +473,11 @@ class H(BaseHTTPRequestHandler):
             job = run_job(f"릴스 렌더+정규화 {comp}",
                           ["bash", "-c",
                            f"npx remotion render src/index.ts {comp} "
-                           f"out/{comp}-studio.mp4 --codec=h264 --crf=19 && "
+                           f"out/{comp}-studio.tmp.mp4 --codec=h264 --crf=19 && "
                            f"{sys.executable} scripts/finish_audio.py "
-                           f"out/{comp}-studio.mp4 out/{comp}-final.mp4"], REELS)
+                           f"out/{comp}-studio.tmp.mp4 out/{comp}-final.tmp.mp4 && "
+                           f"mv out/{comp}-studio.tmp.mp4 out/{comp}-studio.mp4 && "
+                           f"mv out/{comp}-final.tmp.mp4 out/{comp}-final.mp4"], REELS)
             return self.send_json(job)
         return self.send_json({"error": "not found"}, 404)
 

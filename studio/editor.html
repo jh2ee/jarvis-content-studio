@@ -473,7 +473,7 @@ async function save(){
   const url=kind==='card'?`/api/cards/${proj}/manuscript`:`/api/reels/${proj}/manuscript`;
   const r=await api(url,{method:'PUT',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({text:JSON.stringify(doc,null,2)})});
-  if(r.ok){setDirty(false);try{localStorage.removeItem('studio-autosave');}catch(e){}}msg(r.ok?'저장 완료 (백업 '+r.backup+')':'오류: '+r.error);
+  if(r.ok){setDirty(false);try{localStorage.removeItem('studio-autosave');}catch(e){}}msg(r.ok?'저장 완료 (백업 '+r.backup+')'+(r.warnings&&r.warnings.length?' ⚠ 게이트 경고: '+r.warnings.join(' / '):' ✓ 게이트 경고 없음'):'오류: '+r.error);
   return r.ok;
 }
 async function saveAs(){
