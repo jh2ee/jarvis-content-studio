@@ -12,9 +12,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
 if __package__:
-    from . import local_agent, reel_export
+    from . import agent_edit, local_agent, reel_export
 else:
-    import local_agent, reel_export
+    import agent_edit, local_agent, reel_export
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 AGENT = os.path.dirname(ROOT)
@@ -25,6 +25,7 @@ MOUNTS = {"/cards-fw/": CARDS, "/reels/": REELS,
 JOBS = {}
 JOB_SEQ = [0]
 LOCK = threading.Lock()
+PROJECT_LOCK = threading.Lock()
 
 
 def safe_join(base, rel):
@@ -117,7 +118,7 @@ def create_manuscript(path, doc):
             os.unlink(scratch)
 
 
-def queue_job(name, action):
+def queue_job(name, action, output=None):
     with LOCK:
         JOB_SEQ[0] += 1
         jid = str(JOB_SEQ[0])
@@ -127,6 +128,8 @@ def queue_job(name, action):
         try:
             status, log = action()
             JOBS[jid].update(status=status, log=log[-4000:])
+            if status == "done" and output:
+                JOBS[jid]["output"] = output
         except Exception as e:
             JOBS[jid].update(status="failed", log=str(e)[-4000:])
     threading.Thread(target=work, daemon=True).start()
@@ -320,6 +323,31 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(n) or b"{}")
 
+    def mutation(self, limit):
+        host = self.headers.get("Host", "")
+        port = self.server.server_port
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}") or \
+                self.headers.get("Origin") != f"http://{host}":
+            self.send_json({"error": "로컬 스튜디오에서만 변경할 수 있습니다."}, 403)
+            return None
+        if (not self.headers.get("Content-Type") or
+                self.headers.get_content_type() != "application/json" or
+                self.headers.get("Transfer-Encoding")):
+            self.send_json({"error": "JSON 요청만 지원합니다."}, 415)
+            return None
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= n <= limit:
+                self.send_json({"error": "입력 크기를 확인해 주세요."}, 413)
+                return None
+            body = self.body_json()
+            if not isinstance(body, dict):
+                raise ValueError()
+        except (ValueError, UnicodeError, RecursionError):
+            self.send_json({"error": "올바른 JSON 객체가 필요합니다."}, 400)
+            return None
+        return body
+
     def do_GET(self):
         path = unquote(urlparse(self.path).path)
         if path in ("/", "/index.html"):
@@ -346,7 +374,9 @@ class H(BaseHTTPRequestHandler):
             p = os.path.join(CARDS, "produced", "cards", m.group(1), "manuscript.json")
             if not os.path.exists(p):
                 return self.send_json({"error": "no manuscript"}, 404)
-            return self.send_json({"slug": m.group(1), "text": open(p).read()})
+            with open(p, encoding="utf-8") as f:
+                text = f.read()
+            return self.send_json({"slug": m.group(1), "text": text, "revision": agent_edit.revision(text)})
         if path == "/api/reels":
             return self.send_json(list_reels())
         m = re.match(r"^/api/reels/([\w.-]+)/manuscript$", path)
@@ -355,7 +385,8 @@ class H(BaseHTTPRequestHandler):
             if not os.path.exists(p):
                 return self.send_json({"error": "no manuscript"}, 404)
             with open(p, encoding="utf-8") as f:
-                return self.send_json({"name": m.group(1), "text": f.read()})
+                text = f.read()
+            return self.send_json({"name": m.group(1), "text": text, "revision": agent_edit.revision(text)})
         if path == "/api/templates":
             p = os.path.join(REELS, "templates", "templates.json")
             return self.send_json(json.load(open(p)) if os.path.exists(p) else {})
@@ -377,59 +408,77 @@ class H(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         path = unquote(urlparse(self.path).path)
-        m = re.match(r"^/api/cards/([\w-]+)/manuscript$", path)
-        if m:
-            slug = m.group(1)
-            p = os.path.join(CARDS, "produced", "cards", slug, "manuscript.json")
-            if not os.path.exists(p):
-                return self.send_json({"error": "no manuscript"}, 404)
-            text = self.body_json().get("text", "")
+        body = self.mutation(2 * 1024 * 1024)
+        if body is None:
+            return
+        m = re.fullmatch(r"/api/(cards|reels)/([\w.-]+)/manuscript", path)
+        if not m or m[2] in (".", "..") or (m[1] == "cards" and not re.fullmatch(r"[\w-]+", m[2])):
+            return self.send_json({"error": "not found"}, 404)
+        p = self.project_path("card" if m[1] == "cards" else "reel", m[2])
+        text = body.get("text")
+        try:
+            if not isinstance(json.loads(text), dict):
+                raise ValueError("원고는 객체여야 합니다.")
+        except (ValueError, TypeError, RecursionError) as e:
+            return self.send_json({"error": f"JSON 오류: {e}"}, 400)
+        return self.save_revision(p, body.get("revision"), lambda _: text)
+
+    @staticmethod
+    def project_path(kind, name):
+        if kind == "reel":
+            return os.path.join(REELS, "examples", name + ".json")
+        return os.path.join(CARDS, "produced", "cards", name, "manuscript.json")
+
+    def save_revision(self, path, expected, update):
+        if not isinstance(expected, str) or not agent_edit.REVISION.fullmatch(expected):
+            return self.send_json({"error": "프로젝트를 먼저 불러오고 현재 버전으로 저장하세요."}, 400)
+        with PROJECT_LOCK:
             try:
-                json.loads(text)
-            except Exception as e:
-                return self.send_json({"error": f"JSON 오류: {e}"}, 400)
-            atomic_write(p, text)
-            return self.send_json({"ok": True, "backup": "타임스탬프 백업(최근 10개)"})
-        m = re.match(r"^/api/reels/([\w.-]+)/manuscript$", path)
-        if m:
-            p = os.path.join(REELS, "examples", m.group(1) + ".json")
-            if not os.path.exists(p):
+                with open(path, encoding="utf-8") as f:
+                    previous = f.read()
+                if agent_edit.revision(previous) != expected:
+                    return self.send_json({"error": "다른 편집이 먼저 저장됐습니다. 다시 열어 변경을 확인하세요."}, 409)
+                text = update(previous)
+                atomic_write(path, text)
+            except FileNotFoundError:
                 return self.send_json({"error": "no manuscript"}, 404)
-            text = self.body_json().get("text", "")
-            try:
-                json.loads(text)
-            except Exception as e:
-                return self.send_json({"error": f"JSON 오류: {e}"}, 400)
-            atomic_write(p, text)
-            return self.send_json({"ok": True, "backup": "타임스탬프 백업(최근 10개)"})
-        return self.send_json({"error": "not found"}, 404)
+            except (TypeError, ValueError, RecursionError) as e:
+                return self.send_json({"error": str(e)}, 400)
+        return self.send_json({"ok": True, "backup": "최근 10개", "revision": agent_edit.revision(text)})
 
     def do_POST(self):
         path = unquote(urlparse(self.path).path)
-        if path == "/api/agent/local-draft":
-            # Loopback alone does not stop a cross-origin browser request.
-            host = self.headers.get("Host", "")
-            port = self.server.server_port
-            if host not in (f"127.0.0.1:{port}", f"localhost:{port}") or \
-                    self.headers.get("Origin") != f"http://{host}":
-                return self.send_json({"error": "로컬 스튜디오 화면에서만 실행할 수 있습니다."}, 403)
-            if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
-                return self.send_json({"error": "JSON 요청만 지원합니다."}, 415)
+        limit = {"/api/agent/local-draft": local_agent.MAX_REQUEST,
+                 "/api/tools/import-image": 12 * 1024 * 1024}.get(path, 2 * 1024 * 1024)
+        body = self.mutation(limit)
+        if body is None:
+            return
+        if path == "/api/tools/import-image":
             try:
-                size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= local_agent.MAX_REQUEST:
-                    return self.send_json({"error": "입력 크기를 확인해 주세요."}, 413)
-                args = local_agent.brief(self.body_json())
+                return self.send_json(agent_edit.import_image(REELS, body.get("data")))
+            except ValueError as e:
+                return self.send_json({"error": str(e)}, 400)
+        if path == "/api/tools/apply-edits":
+            kind, name = body.get("kind"), body.get("name")
+            if kind not in ("card", "reel") or not isinstance(name, str) or not agent_edit.SLUG.fullmatch(name):
+                return self.send_json({"error": "프로젝트 종류와 이름을 확인하세요."}, 400)
+            def update(text):
+                doc = agent_edit.apply_edits(json.loads(text), kind, body.get("edits"), REELS)
+                return json.dumps(doc, ensure_ascii=False, indent=2)
+            return self.save_revision(self.project_path(kind, name), body.get("revision"), update)
+        if path == "/api/agent/local-draft":
+            try:
+                args = local_agent.brief(body)
                 return self.send_json(local_agent.generate(args, agent_draft(args)))
             except local_agent.DraftError as e:
                 return self.send_json({"error": str(e)}, e.status)
             except (ValueError, UnicodeError):
                 return self.send_json({"error": "올바른 JSON 요청이 필요합니다."}, 400)
         if path == "/api/agent/draft":
-            return self.send_json(agent_draft(self.body_json()))
+            return self.send_json(agent_draft(body))
         if path == "/api/projects/new":
-            b = self.body_json(); kind, name, doc = b.get("kind"), b.get("name", ""), b.get("doc")
-            if not re.match(r"^[\w-]{1,60}$", name) or not isinstance(doc, dict):
+            b = body; kind, name, doc = b.get("kind"), b.get("name", ""), b.get("doc")
+            if not isinstance(name, str) or not re.fullmatch(r"[\w-]{1,60}", name) or not isinstance(doc, dict):
                 return self.send_json({"error": "이름은 영문/숫자/- 만, doc 필요"}, 400)
             if kind == "reel":
                 p = os.path.join(REELS, "examples", name + ".json")
@@ -447,7 +496,7 @@ class H(BaseHTTPRequestHandler):
                     json.dumps(doc, ensure_ascii=False, indent=2))
             else:
                 return self.send_json({"error": "kind는 card|reel"}, 400)
-            return self.send_json({"ok": True, "kind": kind, "name": name})
+            return self.send_json({"ok": True, "kind": kind, "name": name, "revision": agent_edit.revision(json.dumps(doc, ensure_ascii=False, indent=2))})
         m = re.match(r"^/api/cards/([\w-]+)/render$", path)
         if m:
             slug = m.group(1)
@@ -459,8 +508,8 @@ class H(BaseHTTPRequestHandler):
                           [sys.executable, "src/render.py", manu, out], CARDS)
             return self.send_json(job)
         if path == "/api/reels/align":
-            name = self.body_json().get("example", "")
-            if not re.match(r"^[\w.-]+$", name):
+            name = body.get("example", "")
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,59}", name):
                 return self.send_json({"error": "bad name"}, 400)
             if find_spec("faster_whisper") is None:
                 return self.send_json({"error": "faster-whisper 미설치 (bash scripts/setup.sh --align)"}, 503)
@@ -470,8 +519,8 @@ class H(BaseHTTPRequestHandler):
                            "--out", f"out/{name}-aligned.json"], REELS)
             return self.send_json(job)
         if path == "/api/tools/cut-candidates":
-            rel = self.body_json().get("path", "")
-            p = safe_join(AGENT, rel)
+            rel = body.get("path", "")
+            p = safe_join(AGENT, rel) if isinstance(rel, str) else None
             if not p or not os.path.isfile(p) or \
                     not p.lower().endswith((".mp4", ".mov", ".mp3", ".wav")):
                 return self.send_json({"error": "agent-room 안의 미디어 경로 필요"}, 400)
@@ -482,35 +531,40 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({"error": r.stderr[-500:]}, 500)
             return self.send_json(json.loads(r.stdout))
         if path == "/api/reels/validate":
-            name = self.body_json().get("example", "")
-            if not re.match(r"^[\w.-]+$", name):
+            name = body.get("example", "")
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,59}", name):
                 return self.send_json({"error": "bad name"}, 400)
             r = subprocess.run([sys.executable, "scripts/validate.py", f"examples/{name}.json"],
                                cwd=REELS, capture_output=True, text=True, timeout=120)
             return self.send_json({"ok": r.returncode == 0,
                                    "log": (r.stdout + r.stderr)[-3000:]})
         if path == "/api/reels/render":
-            comp = self.body_json().get("composition", "")
+            comp = body.get("composition", "")
             if not isinstance(comp, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,59}", comp):
                 return self.send_json({"error": "bad composition"}, 400)
             path = os.path.join(REELS, "examples", comp + ".json")
             try:
                 with open(path, "rb") as f:
                     raw = f.read(reel_export.MAX_MANUSCRIPT + 1)
+                expected = body.get("revision")
+                if expected is not None and expected != agent_edit.revision(raw.decode("utf-8")):
+                    return self.send_json({"error": "재생성 전에 원고가 바뀌었습니다. 다시 열어 확인하세요."}, 409)
                 snapshot = reel_export.prepare(REELS, comp, raw)
             except FileNotFoundError:
                 return self.send_json({"error": "저장된 원고를 찾을 수 없습니다."}, 404)
+            except UnicodeError:
+                return self.send_json({"error": "원고는 UTF-8이어야 합니다."}, 400)
             except reel_export.ExportError as e:
                 return self.send_json({"error": str(e)}, e.status)
             def action():
                 with snapshot:
                     return "done", snapshot.render()
             try:
-                job = queue_job(f"릴스 렌더+정규화 {comp}", action)
+                job = queue_job(f"릴스 렌더+정규화 {comp}", action, f"/reels/out/{comp}-final.mp4")
             except Exception:
                 snapshot.close()
                 raise
-            return self.send_json({**job, "output": f"/reels/out/{comp}-final.mp4"})
+            return self.send_json(dict(job))
         return self.send_json({"error": "not found"}, 404)
 
 

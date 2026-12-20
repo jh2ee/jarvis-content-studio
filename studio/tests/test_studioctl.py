@@ -26,7 +26,7 @@ class StudioToolTest(unittest.TestCase):
                     self.assertIn("/editor?project=reel%3Acli-demo",
                                   json.loads(create.stdout)["editor"])
                     original = run("read", "reel", "cli-demo")
-                    self.assertEqual(json.loads(original.stdout)["scenes"][0]["caption"], "첫 장면")
+                    self.assertEqual(json.loads(original.stdout)["document"]["scenes"][0]["caption"], "첫 장면")
                     self.assertIn("cli-demo", json.loads(run("list").stdout)["reels"])
                     self.assertNotEqual(run("create", "reel", "cli-demo", str(manuscript)).returncode, 0)
                     self.assertNotEqual(run("read", "reel", "../cli-demo").returncode, 0)

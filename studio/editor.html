@@ -87,6 +87,7 @@ footer{border-top:1px solid var(--line);background:var(--panel);padding:10px 14p
 <footer id="foot"></footer>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let currentRevision=null;
 const api=(u,o)=>fetch(u,o).then(r=>r.json());
 let kind='card',proj=null,doc=null,idx=0,tab='agent',safe=false,cardSets=[],reelNames=[],history=[],future=[],selLayer=null,draftPreview=true,playing=null,agentNotes=[],dirty=false;
 function snap(){history.push(JSON.stringify(doc));if(history.length>80)history.shift();future=[];setDirty(true);}
@@ -150,7 +151,7 @@ async function load(v){
   [kind,proj]=v.split(/:(.+)/).filter(Boolean);idx=0;
   const m=await api(kind==='card'?`/api/cards/${proj}/manuscript`:`/api/reels/${proj}/manuscript`);
   if(m.error){msg('불러오기 실패: '+m.error);return;}
-  doc=JSON.parse(m.text);history=[];future=[];setDirty(false);selLayer=null;agentNotes=doc.agent_notes||[];
+  doc=JSON.parse(m.text);currentRevision=m.revision;history=[];future=[];setDirty(false);selLayer=null;agentNotes=doc.agent_notes||[];
   $('#mode').textContent=kind==='card'?'카드뉴스 · 페이지':'릴스 · 타임라인';
   msg('');render();
 }
@@ -201,7 +202,7 @@ function renderCanvas(){
   }else{
     cv.style.aspectRatio='9/16';cv.style.height='min(60vh,640px)';
     const hook=it.hook?.lines?.join('<br>')||'';
-    cv.innerHTML=`${it.poster?`<img src="${esc(it.poster)}" alt="">`:'<div style="position:absolute;inset:0;background:linear-gradient(160deg,#243447,#101820)"></div>'}
+    cv.innerHTML=`${(it.media?.src?.startsWith('studio-assets/')||it.poster)?`<img src="${esc(it.media?.src?.startsWith('studio-assets/')?'/reels/public/'+it.media.src:it.poster)}" alt="">`:'<div style="position:absolute;inset:0;background:linear-gradient(160deg,#243447,#101820)"></div>'}
       ${it.hook?.badge?`<div class="badge">${esc(it.hook.badge)}</div>`:''}
       <div class="overlay">${hook?`<div class="hook" data-drag="hook_pos" style="${posStyle(it.hook_pos)}">${esc(hook).replace(/&lt;br&gt;/g,'<br>')}</div>`:''}
       <div class="cap" data-drag="caption_pos" style="${posStyle(it.caption_pos)}">${esc(it.caption||'')}</div></div>
@@ -502,8 +503,8 @@ async function save(){
   if(proj.startsWith('(')){msg('에이전트 초안은 먼저 새 이름으로 저장해');return false;}
   const url=kind==='card'?`/api/cards/${proj}/manuscript`:`/api/reels/${proj}/manuscript`;
   const r=await api(url,{method:'PUT',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({text:JSON.stringify(doc,null,2)})});
-  if(r.ok){setDirty(false);try{localStorage.removeItem('studio-autosave');}catch(e){}}msg(r.ok?'저장 완료 (백업 '+r.backup+')':'오류: '+r.error);
+    body:JSON.stringify({text:JSON.stringify(doc,null,2),revision:currentRevision})});
+  if(r.ok){currentRevision=r.revision;setDirty(false);try{localStorage.removeItem('studio-autosave');}catch(e){}}msg(r.ok?'저장 완료 (백업 '+r.backup+')':'오류: '+r.error);
   return r.ok;
 }
 async function saveAs(){
@@ -513,7 +514,7 @@ async function saveAs(){
     body:JSON.stringify({kind,name,doc})});
   if(!r.ok){msg('저장 실패: '+r.error);return;}
   if(kind==='reel')reelNames.push(name);else cardSets=await api('/api/cards');
-  proj=name;buildProjectSelect(kind+':'+name);
+  proj=name;currentRevision=r.revision;buildProjectSelect(kind+':'+name);
   msg('새 프로젝트로 저장됨: '+name+' — 이제 저장/검증/렌더 가능');render();
 }
 async function validate(){
@@ -528,7 +529,7 @@ async function exportRender(){
   if(!await save())return;
   const outputLink=$('#render-link');outputLink.hidden=true;
   const url=kind==='card'?`/api/cards/${proj}/render`:'/api/reels/render';
-  const body=kind==='card'?undefined:JSON.stringify({composition:proj});
+  const body=kind==='card'?'{}':JSON.stringify({composition:proj,revision:currentRevision});
   const job=await api(url,{method:'POST',headers:{'Content-Type':'application/json'},body});
   if(job.error){msg('렌더 차단: '+job.error.slice(-360));return;}
   msg('렌더 실행 중…');
@@ -538,7 +539,7 @@ async function exportRender(){
       if(j&&j.status!=='running'){
         clearInterval(t);
         msg(j.status==='done'?'렌더 완료':'렌더 실패: '+j.log.slice(-220));
-        if(j.status==='done'&&job.output){outputLink.href=job.output;outputLink.hidden=false;}
+        if(j.status==='done'&&j.output){outputLink.href=j.output;outputLink.hidden=false;}
       }
     }catch(e){clearInterval(t);msg('렌더 상태를 확인하지 못했습니다. 서버 연결을 확인하세요.');}
   },2500);
