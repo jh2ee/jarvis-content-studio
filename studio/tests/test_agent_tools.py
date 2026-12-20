@@ -93,3 +93,50 @@ class AgentToolsTest(unittest.TestCase):
         slide["evidence_claim"] = "실증"
         errors, _ = gate.validate_deck(edited, root)
         self.assertTrue(any("실증으로 세지 않는다" in msg for msg in errors), errors)
+
+    def test_structural_edits_add_move_duplicate_delete(self):
+        rev = self.client.request(self.path)["revision"]
+        out = self.client.edit_project("reel", "draft", rev, [
+            {"op": "add", "index": 1, "item": {"caption": "inserted", "dur": 2.5}},
+            {"op": "duplicate", "index": 1},
+            {"op": "move", "from": 3, "to": 1},
+            {"op": "delete", "index": 0},
+        ])
+        doc = self.client.read_project("reel", "draft")["document"]
+        self.assertEqual([sc["caption"] for sc in doc["scenes"]],
+                         ["old", "inserted", "inserted"])
+        self.assertTrue(all(sc["type"] == "studio-note" for sc in doc["scenes"][1:]))
+        self.assertNotEqual(rev, out["revision"])
+
+    def test_structural_edits_reject_forgery_and_keep_last_row(self):
+        rev = self.client.request(self.path)["revision"]
+        for edits in (
+            [{"op": "add", "item": {"caption": "x", "voice": "fake.mp3"}}],
+            [{"op": "add", "item": {"caption": "x", "media": {"src": "a.png"}}}],
+            [{"op": "add", "index": 9, "item": {"caption": "x"}}],
+            [{"op": "move", "from": 0, "to": 9}],
+            [{"op": "delete", "index": 0}, {"op": "delete", "index": 0}],
+            [{"op": "explode", "index": 0}],
+        ):
+            with self.assertRaises(HTTPError) as e:
+                self.client.edit_project("reel", "draft", rev, edits)
+            self.assertEqual(e.exception.code, 400, edits)
+        doc = self.client.read_project("reel", "draft")["document"]
+        self.assertEqual(len(doc["scenes"]), 2)
+
+    def test_duplicate_drops_voice_and_inspection_proof(self):
+        from studio import agent_edit
+        doc = {"scenes": [{"type": "studio-note", "caption": "a", "voice": "v.mp3",
+                           "words": [{"w": "a"}]}]}
+        agent_edit.apply_edits(doc, "reel", [{"op": "duplicate", "index": 0}],
+                               self.reels, self.cards)
+        self.assertNotIn("voice", doc["scenes"][1])
+        self.assertNotIn("words", doc["scenes"][1])
+        deck = {"slides": [{"type": "check", "headline": ["h"],
+                            "visual_inspection": {"thumb160": "통과"}}]}
+        agent_edit.apply_edits(deck, "card", [
+            {"op": "duplicate", "index": 0},
+            {"op": "add", "item": {"headline": "new", "body": "b", "type": "steps"}},
+        ], self.reels, self.cards)
+        self.assertNotIn("visual_inspection", deck["slides"][1])
+        self.assertEqual(deck["slides"][2]["headline"], ["new"])

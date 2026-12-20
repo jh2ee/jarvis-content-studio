@@ -44,6 +44,14 @@ stays with that agent. No API key or user credential is stored in Studio.
   attaches an AI label, and preserves evidence and source gates. Existing
   capture/evidence slots cannot be replaced by generated art. The preview is
   a draft, not a certificate of visual inspection.
+- Structural edits ride in the same `edit_project` list and revision check:
+  `{"op":"add","index":1,"item":{"caption":"새 장면","dur":3}}` (omit `index`
+  to append; card items are `headline`/`body`/`type`), `{"op":"delete","index":1}`,
+  `{"op":"move","from":2,"to":0}`, `{"op":"duplicate","index":1}`. A duplicate
+  drops voice/word alignment and visual-inspection proof from the copy, new
+  rows cannot carry images, voice, or evidence claims, and the last remaining
+  scene/slide cannot be deleted. The CLI takes the same edit list from a JSON
+  file: `python -m studio.studioctl edit reel <name> <revision> edits.json`.
 - `validate_project`, `render_project`, `job_status` validate and export saved
   reels. Open/render cards using Studio. No upload or publishing tool is exposed.
 
