@@ -1,0 +1,28 @@
+{
+  "id": "demo",
+  "account": "@example",
+  "bpm": 120,
+  "cta_material_ready": true,
+  "theme": {"bg": "#0B0F0C", "accent": "#B6F09C", "accent2": "#FFD60A", "danger": "#FF453A", "fg": "#FFFFFF"},
+  "scenes": [
+    {"type": "hook", "dur": 3, "transition": "zoom-punch",
+     "caption": "예제 원고예요. 숫자는 더미입니다",
+     "emphasis": ["더미"],
+     "hook": {"lines": ["예제", "원고"], "keyword": "원고", "badge": "DEMO"},
+     "sfx": [{"at": 0.05, "name": "boom"}],
+     "source": "공개용 더미 예제 (실측 아님)"},
+    {"type": "chart", "dur": 4, "transition": "whip",
+     "caption": "막대 차트 장면 예시예요",
+     "emphasis": ["차트"],
+     "chart": {"title": "더미 수치", "unit": "점",
+       "bars": [{"label": "A", "value": 40}, {"label": "B", "value": 70}, {"label": "C", "value": 95}]},
+     "sfx": [{"at": 0.1, "name": "pop"}],
+     "source": "공개용 더미 예제 (실측 아님)"},
+    {"type": "cta", "dur": 3, "transition": "flash",
+     "caption": "댓글에 예제라고 남겨주세요",
+     "emphasis": ["예제"],
+     "cta": {"keyword": "예제", "promise": "예제 자료를 보내드려요"},
+     "sfx": [{"at": 0.1, "name": "ding"}],
+     "source": null}
+  ]
+}
