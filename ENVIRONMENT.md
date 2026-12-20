@@ -8,7 +8,8 @@ in `.conda/`, not a Python venv, and does not modify Conda base.
 
 - Conda on PATH, such as [Miniforge](https://github.com/conda-forge/miniforge).
   Use a native arm64 installer on Apple Silicon and the correct architecture on
-  Linux. The environment manifest selects Python 3.12 from conda-forge.
+  Linux. The environment manifest installs Python 3.12, NumPy and Pillow
+  from conda-forge as binaries. Do not run pip for the base setup.
 - Node 24 and npm; if you use nvm, run `nvm install && nvm use` in the repo.
 - Install FFmpeg/ffprobe for editor audio finishing and cut analysis (e.g.
   `brew install ffmpeg` on macOS, or the system package on Linux).
@@ -18,10 +19,12 @@ in `.conda/`, not a Python venv, and does not modify Conda base.
 From the repository root:
 
 ```sh
-bash scripts/setup.sh
-conda run --no-capture-output --prefix ./.conda python studio/server.py
+bash scripts/setup.sh && \
+  conda run --no-capture-output --prefix ./.conda python studio/server.py
 ```
 
+Start the server only once setup succeeds. If it is already running during
+setup, stop it with Ctrl+C, then restart it from the same Conda prefix.
 Open http://localhost:8770/editor. The server binds to loopback only; do not
 expose it to the internet. If you cloned the older venv revision of this branch,
 pull the update and use the Conda commands above. Setup does not touch your old

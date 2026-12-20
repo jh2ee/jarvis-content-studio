@@ -31,11 +31,10 @@ else
 fi
 python_cmd=(conda run --no-capture-output --prefix "$prefix" python)
 if [ "$align" -eq 1 ]; then
-  "${python_cmd[@]}" -m pip install -r requirements.txt -r requirements-align.txt
-else
-  "${python_cmd[@]}" -m pip install -r requirements.txt
+  "${python_cmd[@]}" -m pip install --only-binary=:all: -r requirements-align.txt
 fi
 "${python_cmd[@]}" -m pip check
+"${python_cmd[@]}" -c 'from io import BytesIO; import numpy; from PIL import Image; Image.new("RGB", (1, 1)).save(BytesIO(), format="PNG"); print(f"Python dependency check: NumPy {numpy.__version__}, Pillow {Image.__version__}")'
 cd "$root/reels-pipeline"
 npm ci --no-audit --no-fund
 "${python_cmd[@]}" scripts/make_sfx.py

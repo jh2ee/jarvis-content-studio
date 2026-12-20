@@ -4,4 +4,6 @@ channels:
   - nodefaults
 dependencies:
   - python=3.12
+  - numpy=1.26.4
+  - pillow=10.2.0
   - pip
