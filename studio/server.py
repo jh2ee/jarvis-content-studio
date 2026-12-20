@@ -462,10 +462,11 @@ class H(BaseHTTPRequestHandler):
             kind, name = body.get("kind"), body.get("name")
             if kind not in ("card", "reel") or not isinstance(name, str) or not agent_edit.SLUG.fullmatch(name):
                 return self.send_json({"error": "프로젝트 종류와 이름을 확인하세요."}, 400)
+            project_path = self.project_path(kind, name)
             def update(text):
-                doc = agent_edit.apply_edits(json.loads(text), kind, body.get("edits"), REELS)
+                doc = agent_edit.apply_edits(json.loads(text), kind, body.get("edits"), REELS, os.path.dirname(project_path))
                 return json.dumps(doc, ensure_ascii=False, indent=2)
-            return self.save_revision(self.project_path(kind, name), body.get("revision"), update)
+            return self.save_revision(project_path, body.get("revision"), update)
         if path == "/api/agent/local-draft":
             try:
                 args = local_agent.brief(body)
@@ -489,11 +490,11 @@ class H(BaseHTTPRequestHandler):
                     return self.send_json({"error": "이미 있는 이름"}, 409)
             elif kind == "card":
                 d = os.path.join(CARDS, "produced", "cards", name)
-                if os.path.exists(d):
+                try:
+                    os.makedirs(d)
+                except FileExistsError:
                     return self.send_json({"error": "이미 있는 이름"}, 409)
-                os.makedirs(d)
-                open(os.path.join(d, "manuscript.json"), "w").write(
-                    json.dumps(doc, ensure_ascii=False, indent=2))
+                create_manuscript(os.path.join(d, "manuscript.json"), doc)
             else:
                 return self.send_json({"error": "kind는 card|reel"}, 400)
             return self.send_json({"ok": True, "kind": kind, "name": name, "revision": agent_edit.revision(json.dumps(doc, ensure_ascii=False, indent=2))})

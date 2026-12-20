@@ -191,7 +191,9 @@ function renderCanvas(){
     const set=cardSets.find(c=>c.slug===proj);
     cv.style.aspectRatio='4/5';cv.style.height='min(58vh,620px)';
     const head=cardHeading(it);
-    const img=set&&set.slides[idx]?`<img src="${esc(set.slides[idx])}" alt="">`
+    const localAsset=draftPreview&&/^studio-assets\/[a-f0-9]{64}[.]png$/.test(it.image||'')&&proj&&!proj.startsWith('(');
+    const img=localAsset?`<img src="/cards-fw/produced/cards/${encodeURIComponent(proj)}/${esc(it.image)}" alt="AI 생성 이미지">`
+      :set&&set.slides[idx]?`<img src="${esc(set.slides[idx])}" alt="">`
       :'<div style="position:absolute;inset:0;background:linear-gradient(160deg,#243447,#101820);display:flex;align-items:center;justify-content:center;color:var(--mut);font-size:13px;padding:20px;text-align:center">이미지 슬롯 비어 있음<br>실제 캡처/사진 경로를 채워줘</div>';
     cv.innerHTML=`${img}
       ${draftPreview?`<div class="overlay"><div style="font-size:10px;color:var(--acc);font-weight:800">초안 프리뷰 (편집 즉시 반영)</div>

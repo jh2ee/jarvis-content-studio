@@ -58,6 +58,8 @@ def _probe(path):
 
 def sync(write=True):
     """파일 존재 여부로 슬롯 상태 + 레지스트리를 갱신. (slots, changed) 반환."""
+    if not os.path.exists(SLOTS_PATH) and not os.path.exists(REGISTRY_PATH) and not os.path.isdir(CAPTURE_DIR):
+        return {}, []  # Public checkout has no private capture assets.
     slots = load_slots()
     registry = json.load(open(REGISTRY_PATH))
     changed = []

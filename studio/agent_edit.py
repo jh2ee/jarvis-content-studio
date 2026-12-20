@@ -3,6 +3,7 @@ import base64
 import binascii
 import hashlib
 from io import BytesIO
+import json
 import math
 import os
 from pathlib import Path
@@ -52,6 +53,35 @@ def import_image(root, payload):
         raise ValueError("지원되는 단일 PNG/JPEG 이미지가 아닙니다.") from exc
     ident = hashlib.sha256(data).hexdigest()
     path = asset_path(root, ident)
+    write_bytes(path, data)
+    return {"asset_id": ident, "src": f"studio-assets/{ident}.png"}
+
+
+def card_asset(edit, reels, folder):
+    ident = edit.get("asset_id")
+    asset = asset_path(reels, ident)
+    tags, rights = edit.get("asset_tags"), edit.get("asset_rights")
+    if edit.get("asset_kind") != "generated" or not asset.is_file():
+        raise ValueError("카드 도구는 가져온 AI 생성 이미지만 지원합니다. 실제 캡처는 캡처 슬롯을 사용하세요.")
+    if (not isinstance(tags, list) or not 1 <= len(tags) <= 12 or not all(
+            isinstance(t, str) and 1 <= len(t.strip()) <= 80 for t in tags)):
+        raise ValueError("실제 이미지 내용과 관련된 태그 1~12개가 필요합니다.")
+    if not isinstance(rights, str) or not 1 <= len(rights.strip()) <= 300:
+        raise ValueError("확인된 사용 권한을 기록하세요.")
+    data = asset.read_bytes()
+    if hashlib.sha256(data).hexdigest() != ident:
+        raise ValueError("이미지가 바뀌었습니다. 다시 가져와 주세요.")
+    target = Path(folder) / "studio-assets" / f"{ident}.png"
+    meta = {"source":"ai_generated", "asset_id":ident, "rights":rights.strip(),
+            "tags":sorted({t.strip().lower() for t in tags}), "defects":[]}
+    descriptor = target.with_suffix(".json")
+    info = json.dumps(meta, ensure_ascii=False, sort_keys=True).encode()
+    if descriptor.exists() and descriptor.read_bytes() != info:
+        raise ValueError("이 카드에 이미 등록된 이미지의 권한·태그는 덮어쓰지 않습니다.")
+    return f"studio-assets/{ident}.png", ((target, data),(descriptor, info))
+
+
+def write_bytes(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         tmp = f.name
@@ -62,15 +92,15 @@ def import_image(root, payload):
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
-    return {"asset_id": ident, "src": f"studio-assets/{ident}.png"}
 
 
-def apply_edits(doc, kind, edits, reels):
+def apply_edits(doc, kind, edits, reels, project_folder):
+    writes = {}
     rows = doc.get("scenes" if kind == "reel" else "slides")
     if not isinstance(rows, list) or not isinstance(edits, list) or not 1 <= len(edits) <= 30:
         raise ValueError("편집은 한 번에 1~30개를 지정하세요.")
     fields = ({"caption", "dur", "transition", "asset_id", "asset_kind", "asset_rights"}
-              if kind == "reel" else {"headline", "body"})
+              if kind == "reel" else {"headline", "body", "asset_id", "asset_kind", "asset_rights", "asset_tags"})
     for edit in edits:
         if not isinstance(edit, dict) or not set(edit) <= (fields | {"index"}) or len(edit) < 2:
             raise ValueError("지원하지 않는 편집 필드입니다.")
@@ -83,6 +113,9 @@ def apply_edits(doc, kind, edits, reels):
             if not isinstance(val, str) or len(val) > 600 or not val.strip():
                 raise ValueError("편집 문구는 1~600자로 입력하세요.")
             row[key] = val.splitlines() if key == "headline" else val
+            if kind == "card":
+                row.pop("visual_inspection", None)
+                row.pop("checked_at", None)
             if key == "caption":
                 row.pop("words", None)
                 if row.get("voice"):
@@ -98,7 +131,24 @@ def apply_edits(doc, kind, edits, reels):
             if not isinstance(edit["transition"], str) or edit["transition"] not in TRANSITIONS:
                 raise ValueError("지원하지 않는 전환입니다.")
             row["transition"] = edit["transition"]
-        if edit.keys() & {"asset_id", "asset_kind", "asset_rights"}:
+        if edit.keys() & {"asset_id", "asset_kind", "asset_rights", "asset_tags"}:
+            if kind == "card":
+                if row.get("evidence_slot") or row.get("evidence_claim") == "실증" or row.get("capture_panel"):
+                    raise ValueError("실제 캡처·실증 슬롯을 AI 이미지로 바꿀 수 없습니다.")
+                rel, files = card_asset(edit, reels, project_folder)
+                for target, content in files:
+                    if target in writes and content != writes[target]:
+                        raise ValueError("같은 이미지에 다른 권한·태그를 적용할 수 없습니다.")
+                    writes[target] = content
+                row.update(image=rel, ai_label=True, ai_label_text="AI 생성 이미지")
+                for key in ("visual_inspection", "defect_check", "defect_inspection", "asset_kind"):
+                    row.pop(key, None)
+                caption = doc.get("caption") or ""
+                if not isinstance(caption, str):
+                    raise ValueError("카드 캡션은 문자열이어야 합니다.")
+                if "AI 생성" not in caption:
+                    doc["caption"] = (caption + "\n\n일부 이미지는 AI 생성 이미지입니다.").strip()
+                continue
             ident = edit.get("asset_id")
             asset = asset_path(reels, ident)
             kind_value = edit.get("asset_kind")
@@ -112,4 +162,6 @@ def apply_edits(doc, kind, edits, reels):
             row["type"] = "media"
             row["media"] = {"src": f"studio-assets/{ident}.png", "kind": kind_value,
                             "rights": rights.strip()}
+    for target, data in writes.items():
+        write_bytes(target, data)
     return doc

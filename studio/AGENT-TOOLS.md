@@ -36,11 +36,14 @@ stays with that agent. No API key or user credential is stored in Studio.
   Index 0 means the first scene or slide. A voiced scene can't be shortened or
   have its subtitle rewritten without a corresponding voice/word alignment edit.
 - `import_image` takes explicit PNG/JPEG bytes (base64, at most 8 MiB), not a
-  URL or a path. Attach the resulting ID to an eligible **reel** scene with
+  URL or a path. Attach the resulting ID to an eligible reel scene with
   `asset_id`, `asset_kind`, and `asset_rights`. Use `generated` for AI images;
   it triggers the existing AI-media cap and visual label. Enter rights only
-  when known. Cards can be text-edited; card image placement still requires the
-  existing card asset registry and verification.
+  when known. To place a generated illustration on a card, also provide
+  `asset_tags` that describe the image; the project records its rights,
+  attaches an AI label, and preserves evidence and source gates. Existing
+  capture/evidence slots cannot be replaced by generated art. The preview is
+  a draft, not a certificate of visual inspection.
 - `validate_project`, `render_project`, `job_status` validate and export saved
   reels. Open/render cards using Studio. No upload or publishing tool is exposed.
 

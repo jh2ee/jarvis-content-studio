@@ -62,3 +62,34 @@ class AgentToolsTest(unittest.TestCase):
                 "edits":[{"index":1,"asset_id":asset["asset_id"],"asset_kind":"generated"}]}
         self.client.request("/api/tools/apply-edits",data)
         self.assertIn('"kind": "generated"', self.client.request(self.path)["text"])
+
+    def test_card_image_preserves_evidence_gate_and_updates_preview_data(self):
+        buf = BytesIO()
+        Image.new("RGBA",(12,12)).save(buf,format="PNG")
+        asset = self.client.import_image(base64.b64encode(buf.getvalue()).decode())
+        self.client.create_project("card","deck",{"slides":[{"type":"compare","title":"tip",
+            "claim_keywords":["ram"],"visual_inspection":{"thumb160":"통과"}}]})
+        read = self.client.read_project("card","deck")
+        result = self.client.edit_project("card","deck",read["revision"],[{
+            "index":0,"asset_id":asset["asset_id"],"asset_kind":"generated",
+            "asset_rights":"user-created","asset_tags":["ram"]}])
+        edited = self.client.read_project("card","deck")["document"]
+        slide = edited["slides"][0]
+        self.assertTrue(slide["ai_label"])
+        self.assertNotIn("visual_inspection", slide)
+        self.assertNotIn("evidence_source", slide)
+        self.assertIn("AI 생성", edited["caption"])
+        root = self.cards / "produced/cards/deck"
+        self.assertTrue((root / slide["image"]).is_file())
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("card_gate",Path(__file__).resolve().parents[2] /
+                                                     "framework-v3/src/gate.py")
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        self.assertEqual(gate.asset_meta(slide["image"],root)["source"],"ai_generated")
+        errors, _ = gate.validate_deck(edited, root)
+        self.assertTrue(any("주장-근거" in msg for msg in errors), errors)
+        self.assertNotIn("레지스트리에 없음", str(errors))
+        slide["evidence_claim"] = "실증"
+        errors, _ = gate.validate_deck(edited, root)
+        self.assertTrue(any("실증으로 세지 않는다" in msg for msg in errors), errors)
