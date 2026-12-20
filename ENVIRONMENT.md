@@ -1,55 +1,51 @@
 # Reproduce the local studio setup
 
-This repository ships installation settings and a public dummy reel, not a VM
-image. Do not copy a real `.env`, tokens, private manuscripts, personal data,
-voice recordings, captures or fonts that cannot be redistributed.
+The public repo includes the installer and dummy reel, not a VM image, private
+assets, or credentials. The installer creates a project-local Conda environment
+in `.conda/`, not a Python venv, and does not modify Conda base.
 
 ## Prerequisites
 
-- Python 3.12 and its venv module; Node 24 (reference patch in `.nvmrc`) and npm.
-- On Apple Silicon macOS, use native arm64 tools. With Homebrew, install
-  `python@3.12` and `ffmpeg`. With nvm installed, run `nvm install && nvm use`.
-- On Linux, install Python 3.12 with venv support and FFmpeg using your
-  distribution packages, and use the Node version in `.nvmrc`.
-- `ffmpeg` and `ffprobe` must be on PATH for editor audio finishing and cut
-  analysis. Remotion's browser download also needs network access and the
-  Chromium runtime libraries for your Linux distribution.
+- Conda on PATH, such as [Miniforge](https://github.com/conda-forge/miniforge).
+  Use a native arm64 installer on Apple Silicon and the correct architecture on
+  Linux. The environment manifest selects Python 3.12 from conda-forge.
+- Node 24 and npm; if you use nvm, run `nvm install && nvm use` in the repo.
+- Install FFmpeg/ffprobe for editor audio finishing and cut analysis (e.g.
+  `brew install ffmpeg` on macOS, or the system package on Linux).
+  The Remotion browser download needs network access and the Chromium
+  runtime libraries on Linux.
 
-From the cloned repository root:
+From the repository root:
 
 ```sh
 bash scripts/setup.sh
-.venv-fw/bin/python studio/server.py
+conda run --no-capture-output --prefix ./.conda python studio/server.py
 ```
 
-Open http://localhost:8770/editor. The studio binds to loopback only; do not
-expose it to the internet. Use `PYTHON=python3 bash scripts/setup.sh` if
-`python3` is your Python 3.12 binary.
+Open http://localhost:8770/editor. The server binds to loopback only; do not
+expose it to the internet. If you cloned the older venv revision of this branch,
+pull the update and use the Conda commands above. Setup does not touch your old
+venv.
 
-- `bash scripts/setup.sh --render` also attempts the public demo MP4 render
-  at `reels-pipeline/out/demo.mp4`. A manuscript validation pass is not a
-  successful MP4 render.
-- `bash scripts/setup.sh --align` installs the optional faster-whisper
-  dependency in the same `.venv-fw` searched by the studio. The first alignment
-  may download model weights. Both flags can be combined.
+- `bash scripts/setup.sh --render` also attempts to create
+  `reels-pipeline/out/demo.mp4`. Manuscript validation alone is not an MP4 test.
+- `bash scripts/setup.sh --align` adds optional faster-whisper to the same
+  environment as the server. The first transcription may download model
+  weights. Flags can be combined.
 - The source VM used Ubuntu 24.04.5 LTS (x86_64), Python 3.12.3, Node 24.22.1,
-  npm 10.9.4 and FFmpeg/ffprobe 8.1.2 with libx264 and libass.
-  Pillow and NumPy were originally installed in different Python environments
-  from faster-whisper. This setup consolidates the required packages;
-  it does not copy the VM's full environment. Python top-level dependencies
-  are pinned; transitive Python dependencies are not locked.
+  npm 10.9.4 and FFmpeg/ffprobe 8.1.2. Its Python packages were spread across
+  multiple environments. This installer consolidates them; it does not copy
+  that VM or lock Python's transitive packages.
 
 ## Public demo vs production assets
 
-The public demo generates SFX/BGM locally. Custom fonts are not shipped in the
-public repo; its demo documentation describes system-font fallback. Confirm
-appearance and Hangul glyph support on the target computer. The original
-voice-generation command depends on a Muse-only TTS executable; use authorized
-pre-rendered audio or configure a supported replacement separately. Real work
-must be transferred via an approved private route, not a public commit.
+The public demo generates SFX/BGM locally. Custom fonts are not shipped; verify
+the system-font fallback and Hangul on the machine you use. The original voice
+generation depends on a Muse-only TTS executable. Transfer real work and
+authorized audio privately, not in a public commit.
 
 ## Updating the environment
 
-When a runtime, command or dependency changes, update its pin, lockfile,
-this guide and setup script as applicable in the same PR. Record OS/architecture,
-versions, fresh-clone setup, editor/API checks and actual render status separately.
+When a runtime, command or dependency changes, update its manifest, pins,
+lockfile and setup guide as applicable in the same PR. Record OS and versions,
+fresh setup, editor access and MP4 status separately.

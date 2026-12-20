@@ -11,7 +11,8 @@ Agent-operated card-news and short-form video editing studio.
 For a fresh install on macOS or Linux, see [Environment setup](ENVIRONMENT.md).
 
 ```bash
-cd studio && python3 server.py  # http://localhost:8770
+bash scripts/setup.sh
+conda run --no-capture-output --prefix ./.conda python studio/server.py  # http://localhost:8770
 ```
 
 ## License

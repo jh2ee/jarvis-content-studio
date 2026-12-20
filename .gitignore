@@ -29,6 +29,7 @@ gallery-reel/
 tasks/
 
 # Virtual environments & dependencies
+.conda/
 .venv*/
 venv/
 env/
