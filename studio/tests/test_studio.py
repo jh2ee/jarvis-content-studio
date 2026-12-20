@@ -3,6 +3,7 @@
 실행: python3 tests/test_studio.py  (임시 포트 18770 사용, 프로젝트 파일 오염 없음)
 """
 import json, os, subprocess, sys, time, unittest, urllib.request
+from pathlib import Path
 
 BASE = "http://127.0.0.1:18770"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -50,7 +51,7 @@ class StudioTest(unittest.TestCase):
 
     def test_agent_draft_reel(self):
         code, d = req("POST", "/api/agent/draft", {
-            "kind": "reel", "topic": "8GB RAM 로컬 AI", "account": "@example-ai",
+            "kind": "reel", "topic": "8GB RAM 로컬 AI", "account": "@ai.tool.zip",
             "requirements": "30초 짧게, 댓글 키워드 '로컬'",
             "discussion": "전환은 하드컷 위주", "sequence": "tool-failure"})
         self.assertEqual(code, 200)
@@ -61,7 +62,7 @@ class StudioTest(unittest.TestCase):
 
     def test_agent_draft_card_schema(self):
         code, d = req("POST", "/api/agent/draft", {
-            "kind": "card", "topic": "연금저축 148.5만 원", "account": "@example-money",
+            "kind": "card", "topic": "연금저축 148.5만 원", "account": "@jay_logy",
             "requirements": "", "discussion": "", "sequence": "money-deadline"})
         self.assertEqual(code, 200)
         types = [s["type"] for s in d["doc"]["slides"]]
@@ -77,7 +78,7 @@ class StudioTest(unittest.TestCase):
     def test_validate_gate_blocks_cta(self):
         # CTA 자료 미준비 원고는 게이트가 막아야 한다 (설계대로)
         code, d = req("POST", "/api/agent/draft", {
-            "kind": "reel", "topic": "테스트", "account": "@example-ai",
+            "kind": "reel", "topic": "테스트", "account": "@ai.tool.zip",
             "requirements": "", "discussion": "", "sequence": "tool-failure"})
         self.assertFalse(d["doc"]["cta_material_ready"])
 
@@ -87,7 +88,7 @@ class StudioTest(unittest.TestCase):
         import time as _t
         t0 = _t.time()
         code, d = req("POST", "/api/agent/draft", {
-            "kind": "card", "topic": "테스트 소재", "account": "@example-money",
+            "kind": "card", "topic": "테스트 소재", "account": "@jay_logy",
             "requirements": "", "discussion": "", "sequence": "money-deadline"})
         self.assertEqual(code, 200)
         name = "sprint4-timing-test"
@@ -108,6 +109,69 @@ class StudioTest(unittest.TestCase):
         src = open(os.path.join(ROOT, "server.py")).read()
         self.assertIn("-studio.tmp.mp4", src)
         self.assertIn("-final.tmp.mp4", src)
+
+    def test_gate_warnings_unit(self):
+        # 95 필수 ③: 출처·CTA·이미지 누락이 저장 시점에 빠짐없이 드러나는지
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "studio_server", os.path.join(ROOT, "server.py"))
+        srv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(srv)
+        card = {"slides": [
+            {"type": "cover_photo"},
+            {"type": "body", "image": "x.png"},
+            {"type": "body", "image": "y.png", "evidence_source": "공식"}]}
+        w = srv.gate_warnings("card", card)
+        self.assertTrue(any("슬라이드 1" in x and "이미지" in x for x in w))
+        self.assertTrue(any("슬라이드 2" in x and "출처" in x for x in w))
+        self.assertFalse(any("슬라이드 3" in x for x in w))
+        reel = {"cta_material_ready": False,
+                "scenes": [{"source": "공식"}, {}]}
+        w = srv.gate_warnings("reel", reel)
+        self.assertTrue(any("CTA" in x for x in w))
+        self.assertTrue(any("장면 2" in x for x in w))
+        self.assertFalse(any("장면 1" in x for x in w))
+        clean = {"cta_material_ready": True,
+                 "scenes": [{"source": "공식"}]}
+        self.assertEqual(srv.gate_warnings("reel", clean), [])
+
+    def test_render_chain_failure_preserves_last_good(self):
+        # 95 필수 ②: server.py 렌더 체인과 같은 && 구조에서 중간 단계가
+        # 실패하면 마지막 정상본이 그대로 남고, 성공하면 교체되는지 실증
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            good = os.path.join(d, "comp-final.mp4")
+            tmp1 = os.path.join(d, "comp-studio.tmp.mp4")
+            tmp2 = os.path.join(d, "comp-final.tmp.mp4")
+            Path(good).write_text("LAST-GOOD")
+            fail = (f"printf NEW > {tmp1} && false && "
+                    f"printf NEW2 > {tmp2} && mv {tmp1} {d}/comp-studio.mp4 "
+                    f"&& mv {tmp2} {good}")
+            r = subprocess.run(["bash", "-c", fail])
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(Path(good).read_text(), "LAST-GOOD")
+            ok = (f"printf NEW > {tmp1} && printf NEW2 > {tmp2} && "
+                  f"mv {tmp1} {d}/comp-studio.mp4 && mv {tmp2} {good}")
+            r = subprocess.run(["bash", "-c", ok])
+            self.assertEqual(r.returncode, 0)
+            self.assertEqual(Path(good).read_text(), "NEW2")
+
+    def test_atomic_write_backup_history(self):
+        # 저장 실수 복구: 원자적 교체 + 이전본 백업이 남는지
+        import importlib.util, tempfile
+        spec = importlib.util.spec_from_file_location(
+            "studio_server2", os.path.join(ROOT, "server.py"))
+        srv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(srv)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "manuscript.json")
+            srv.atomic_write(p, "v1")
+            srv.atomic_write(p, "v2")
+            self.assertEqual(Path(p).read_text(), "v2")
+            baks = [f for f in os.listdir(d) if f.endswith(".bak")]
+            self.assertEqual(len(baks), 1)
+            self.assertEqual(Path(d, baks[0]).read_text(), "v1")
+            self.assertFalse(os.path.exists(p + ".tmp"))
 
 
 if __name__ == "__main__":
