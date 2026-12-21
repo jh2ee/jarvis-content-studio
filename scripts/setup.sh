@@ -20,10 +20,30 @@ done
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 prefix="$root/.conda"
-for tool in conda node npm; do
+for tool in conda npm; do
   command -v "$tool" >/dev/null || { echo "Missing $tool; see ENVIRONMENT.md" >&2; exit 1; }
 done
-node -e 'if (!process.versions.node.startsWith("24.")) { console.error("Node 24 is required; run nvm use"); process.exit(1); }'
+# A login shell can resolve a different Node than an interactive one
+# (first macos-15 CI failure). Select the pinned Node (.nvmrc) instead
+# of assuming PATH is already right, and say exactly what was picked.
+node_ok() { command -v node >/dev/null && node -e 'process.exit(process.versions.node.startsWith("24.") ? 0 : 1)'; }
+if ! node_ok; then
+  if [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
+    # shellcheck disable=SC1091
+    . "${NVM_DIR:-$HOME/.nvm}/nvm.sh"
+    nvm use >/dev/null 2>&1 || nvm install >/dev/null 2>&1 || true
+  fi
+fi
+if ! node_ok && command -v fnm >/dev/null; then
+  eval "$(fnm env --shell bash)"
+  fnm use >/dev/null 2>&1 || fnm install >/dev/null 2>&1 || true
+fi
+if ! node_ok; then
+  echo "Node 24 is required (.nvmrc). Found: $(command -v node || echo none) $(node -v 2>/dev/null || echo 'no version')." >&2
+  echo "Install/select it (nvm install && nvm use, or fnm install && fnm use), then rerun. Diagnose: python3 studio/doctor.py" >&2
+  exit 1
+fi
+echo "Using Node $(node -v) at $(command -v node)"
 if [ -f "$prefix/conda-meta/history" ]; then
   conda env update --prefix "$prefix" --file environment.yml
 else
