@@ -47,6 +47,45 @@ def codex_login():
         return {"present": True, "logged_in": None}
 
 
+FFMPEG_HINT = (
+    "FFmpeg/ffprobe가 Studio 셸 PATH에 없습니다. `scripts/setup.sh`는 둘 다 "
+    "설치하지 않습니다. 별도 단계로 경로를 선택하세요: 기존 Conda 환경에 "
+    "설치돼 있으면 그 환경을 활성화하거나 그 환경의 bin을 Studio를 여는 "
+    "셸 PATH에 넣고, 없으면 macOS는 `brew install ffmpeg`로 설치하세요. "
+    "그 뒤 `command -v ffmpeg ffprobe`와 `ffmpeg -version`, "
+    "`ffprobe -version`으로 같은 셸에서 확인하세요.")
+CODEX_INSTALL_HINT = (
+    "Codex CLI가 없습니다. `scripts/setup.sh`는 설치하지 않으므로 별도 "
+    "단계로 설치하세요(예: `npm install -g @openai/codex`). 설치 후 "
+    "`codex login`으로 로그인하고 `codex login status`로 확인하세요. "
+    "로컬 에이전트 호출을 쓰지 않으면 이 단계는 건너뛰어도 됩니다.")
+CODEX_LOGIN_HINT = (
+    "Codex CLI는 있지만 로그인돼 있지 않습니다. `codex login`을 실행한 뒤 "
+    "`codex login status`로 확인하세요.")
+
+
+def tool_hints(checks):
+    """Actionable next steps for the checks that failed (dot PR #11).
+
+    FFmpeg can exist in an existing Conda env yet be absent from the
+    Studio shell PATH, and Codex CLI install/login is a separate step
+    setup.sh never performs; say so instead of a bare ok=false.
+    """
+    hints = []
+    if not checks["node"].get("major_ok"):
+        hints.append(
+            "Node 24가 선택되지 않았습니다. 로그인 셸 PATH가 다른 Node를 "
+            "잡는 경우가 많습니다. `bash scripts/setup.sh`가 nvm/fnm으로 "
+            "자동 선택을 시도하며, 실패하면 node 경로와 버전을 함께 보고하세요.")
+    if not (checks["ffmpeg"]["ok"] and checks["ffprobe"]["ok"]):
+        hints.append(FFMPEG_HINT)
+    if not checks["codex"].get("present"):
+        hints.append(CODEX_INSTALL_HINT)
+    elif checks["codex"].get("logged_in") is False:
+        hints.append(CODEX_LOGIN_HINT)
+    return hints
+
+
 def studio_health(port=8770):
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -66,16 +105,17 @@ def diagnose(port=8770):
         "npm": probe(["npm", "-v"]),
         "conda": probe(["conda", "--version"]),
         "ffmpeg": probe(["ffmpeg", "-version"]),
+        "ffprobe": probe(["ffprobe", "-version"]),
         "codex": {**probe(["codex", "--version"]), **codex_login()},
         "studio": studio_health(port),
     }
     checks["required_ok"] = bool(
         node["major_ok"] and checks["npm"]["ok"]
-        and checks["conda"]["ok"] and checks["ffmpeg"]["ok"])
-    if not node["major_ok"]:
-        checks["hint"] = ("Node 24가 선택되지 않았습니다. 로그인 셸 PATH가 다른 Node를 "
-                          "잡는 경우가 많습니다. `bash scripts/setup.sh`가 nvm/fnm으로 "
-                          "자동 선택을 시도하며, 실패하면 node 경로와 버전을 함께 보고하세요.")
+        and checks["conda"]["ok"] and checks["ffmpeg"]["ok"]
+        and checks["ffprobe"]["ok"])
+    checks["hints"] = tool_hints(checks)
+    if checks["hints"]:
+        checks["hint"] = checks["hints"][0]
     return checks
 
 

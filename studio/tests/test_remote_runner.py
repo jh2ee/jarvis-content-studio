@@ -85,6 +85,32 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(doctor.parse_major("v20.1.0"), 20)
         self.assertIsNone(doctor.parse_major(None))
 
+    def _checks(self, ffmpeg=True, ffprobe=True, present=True, logged_in=True):
+        return {
+            "node": {"major_ok": True},
+            "ffmpeg": {"ok": ffmpeg},
+            "ffprobe": {"ok": ffprobe},
+            "codex": {"present": present, "logged_in": logged_in},
+        }
+
+    def test_hints_name_ffmpeg_path_and_codex_steps(self):
+        # dot PR #11 Mac finding: FFmpeg exists in an existing Conda env
+        # but not on the Studio shell PATH; Codex CLI is not installed;
+        # setup.sh installs neither. Hints must say each next step.
+        hints = doctor.tool_hints(self._checks(
+            ffmpeg=False, present=False, logged_in=None))
+        joined = "\n".join(hints)
+        self.assertIn("setup.sh", joined)
+        self.assertIn("command -v ffmpeg ffprobe", joined)
+        self.assertIn("Conda", joined)
+        self.assertIn("codex login status", joined)
+
+    def test_hints_codex_login_only_and_all_ok(self):
+        hints = doctor.tool_hints(self._checks(logged_in=False))
+        self.assertEqual(len(hints), 1)
+        self.assertIn("codex login", hints[0])
+        self.assertEqual(doctor.tool_hints(self._checks()), [])
+
     def test_setup_script_selects_pinned_node(self):
         root = Path(__file__).resolve().parents[2]
         script = (root / "scripts" / "setup.sh").read_text()
