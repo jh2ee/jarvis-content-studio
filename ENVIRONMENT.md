@@ -11,10 +11,47 @@ in `.conda/`, not a Python venv, and does not modify Conda base.
   Linux. The environment manifest installs Python 3.12, NumPy and Pillow
   from conda-forge as binaries. Do not run pip for the base setup.
 - Node 24 and npm; if you use nvm, run `nvm install && nvm use` in the repo.
-- Install FFmpeg/ffprobe for editor audio finishing and cut analysis (e.g.
-  `brew install ffmpeg` on macOS, or the system package on Linux).
-  The Remotion browser download needs network access and the Chromium
+- The Remotion browser download needs network access and the Chromium
   runtime libraries on Linux.
+
+`scripts/setup.sh` installs neither FFmpeg nor the Codex CLI. Both are
+separate steps below; do them before judging a setup or agent-call failure.
+
+### Step A: select and verify the FFmpeg/ffprobe path
+
+FFmpeg/ffprobe are required for editor audio finishing and cut analysis.
+They may already exist inside an existing Conda environment while being
+absent from the PATH of the shell that starts Studio — that is a path
+selection problem, not a missing install. Pick one:
+
+- Existing Conda environment: activate that environment in the Studio
+  shell, or add its `bin` directory to that shell's PATH. Do not modify
+  the existing environment to make Studio work.
+- No existing install: `brew install ffmpeg` on macOS, or the system
+  package on Linux.
+
+Then verify in the same shell that will start Studio:
+
+```sh
+command -v ffmpeg ffprobe
+ffmpeg -version
+ffprobe -version
+```
+
+### Step B: install and log in to the Codex CLI (local agent only)
+
+Only needed for local-agent (Codex) calls; skip it for editor/render use.
+Install the Codex CLI as its own step (for example
+`npm install -g @openai/codex`), then log in and verify:
+
+```sh
+codex login
+codex login status
+```
+
+Run `python3 studio/doctor.py` at any point: it reports the resolved
+ffmpeg/ffprobe and codex paths, Codex login state (yes/no only), and the
+next step for whichever check failed.
 
 From the repository root:
 

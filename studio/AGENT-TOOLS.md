@@ -65,6 +65,52 @@ explicitly chosen local file without pasting base64 into an agent prompt.
 ## Remote clients
 
 The endpoint stays bound to loopback. Slack and cloud agents can't reach
-a Mac's `localhost` directly. A separate authenticated outbound Mac runner or
-a connected-computer integration is required. Do not expose or forward the
-Studio port. Local links only open on the Mac running Studio.
+a Mac's `localhost` directly. Do not expose or forward the Studio port.
+Local links only open on the Mac running Studio.
+
+Instead, run the outbound runner on the Mac. It polls an approved local
+inbox directory (e.g. a synced folder you control) and applies only
+structured edit jobs through loopback Studio:
+
+```sh
+conda run --no-capture-output --prefix ./.conda python -m studio.remote_runner \
+  --inbox ~/jarvis-jobs/inbox --receipts ~/jarvis-jobs/receipts \
+  --allow reel:demo --interval 10
+```
+
+A job file is data, never a command — exactly
+`{"job_id", "kind", "name", "revision", "edits"}`. Shell, render and
+publish fields are rejected, projects must be allowlisted, the expected
+revision must still match, and each `job_id` is applied at most once.
+Success is the receipt JSON in the receipts folder carrying the applied
+revision; a Slack message alone is never executed and never counts as
+success. Render/publish stay local, owner-approved actions.
+
+Transient failures (Studio down, timeout, HTTP 5xx) do not terminally
+fail a job: the runner keeps a `<job_id>.attempt.json` record with
+backoff and retries after Studio recovers. If a response is lost after
+applying, the runner recovers the applied revision from Studio's job
+ledger (`GET /api/tools/job-result?job_id=...`, recorded prepared →
+applied around the manuscript save) instead of editing twice. Only
+permanent failures (bad edit, revision conflict, other 4xx) write a
+terminal `failed` receipt. A 409 carrying `pending_job_id` (an earlier
+job for the project is still prepared/unsettled) is retryable and backs
+off instead of terminally failing; only a plain revision-conflict 409
+is terminal. If a prepared job's runner never returns, manual saving
+stays blocked until the owner cancels that job in the editor UI —
+cancellation is accepted only while the manuscript confirms the job
+never applied, and the cancelled `job_id` is tombstoned so a later
+resend is rejected (`cancelled` receipt), never applied.
+
+The inbox is a local directory only. How an approved job file reaches
+that inbox from Slack/cloud (the delivery path and who may write it)
+is a separate, owner-decided step; until it exists, Slack-to-Mac
+remote editing is not complete and must not be reported as such.
+
+If setup or an agent call fails on the Mac, run the doctor and paste its
+JSON into the report (it contains tool paths/versions and a Codex
+logged-in yes/no only, no account details):
+
+```sh
+python3 studio/doctor.py
+```

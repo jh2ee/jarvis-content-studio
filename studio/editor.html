@@ -505,8 +505,15 @@ function togglePlay(){
 async function save(){
   if(proj.startsWith('(')||!currentRevision){msg('이 초안은 원본 버전이 확인되지 않습니다. 새 이름으로 저장하세요.');return false;}
   const url=kind==='card'?`/api/cards/${proj}/manuscript`:`/api/reels/${proj}/manuscript`;
-  const r=await api(url,{method:'PUT',headers:{'Content-Type':'application/json'},
+  const put=()=>api(url,{method:'PUT',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({text:JSON.stringify(doc,null,2),revision:currentRevision})});
+  let r=await put();
+  if(!r.ok&&r.pending_job_id&&confirm('먼저 접수된 작업('+r.pending_job_id+')이 아직 확정되지 않아 저장이 막혔습니다.\n러너가 돌아오지 않는다면, 미적용이 확인된 경우에만 이 작업을 취소하고 저장할 수 있습니다. 취소 후에는 그 작업이 재전송돼도 적용되지 않습니다.\n취소하고 저장할까요?')){
+    const c=await api('/api/tools/job-cancel',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({job_id:r.pending_job_id})});
+    if(c.ok){msg('미적용 작업 취소됨 — 다시 저장합니다');r=await put();}
+    else{msg('취소 불가: '+c.error);return false;}
+  }
   if(r.ok){currentRevision=r.revision;setDirty(false);try{localStorage.removeItem('studio-autosave');}catch(e){}}msg(r.ok?'저장 완료 (백업 '+r.backup+')':'오류: '+r.error);
   return r.ok;
 }

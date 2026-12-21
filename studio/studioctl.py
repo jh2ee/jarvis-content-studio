@@ -51,11 +51,25 @@ class StudioClient:
         out = self.request("/api/projects/new", {"kind":kind, "name":name, "doc":doc})
         return {**out, "editor":self.editor_url(kind,name)}
 
-    def edit_project(self, kind, name, revision, edits):
+    def edit_project(self, kind, name, revision, edits, job_id=None, job_digest=None):
         name = slug(name)
-        out = self.request("/api/tools/apply-edits", {"kind":kind, "name":name,
-                           "revision":revision, "edits":edits})
+        body = {"kind":kind, "name":name, "revision":revision, "edits":edits}
+        if job_id is not None:
+            body["job_id"] = job_id
+            body["job_digest"] = job_digest
+        out = self.request("/api/tools/apply-edits", body)
         return {**out, "editor":self.editor_url(kind,name)}
+
+    def job_result(self, job_id):
+        """Ledger lookup: did this job_id already apply? (lost-response recovery)"""
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", job_id):
+            raise ValueError("job_id 형식이 잘못됐습니다.")
+        try:
+            return self.request("/api/tools/job-result?" + urlencode({"job_id": job_id}))
+        except HTTPError as e:
+            if e.code == 404:
+                return {"job_id": job_id, "job_status": "unknown"}
+            raise
 
     def import_image(self, data_base64):
         return self.request("/api/tools/import-image", {"data":data_base64})
