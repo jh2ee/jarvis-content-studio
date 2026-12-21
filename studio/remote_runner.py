@@ -253,6 +253,7 @@ def run_once(inbox, receipts, allowlist, client, now=None, key=None,
     between scan start and the edit is never applied.
     """
     inbox, receipts = Path(inbox), Path(receipts)
+    explicit_now = now is not None
     if now is None:
         now = clock() if clock is not None else time.time()
     out = []
@@ -260,7 +261,14 @@ def run_once(inbox, receipts, allowlist, client, now=None, key=None,
     def fresh_now():
         if clock is not None:
             return clock()
-        return now
+        if explicit_now:
+            # Deterministic caller (tests): the supplied scan time is
+            # the intended "now" for the whole run.
+            return now
+        # Operational default (CLI passes neither now nor clock):
+        # re-read the wall clock so an envelope expiring mid-scan is
+        # caught immediately before the edit call.
+        return time.time()
 
     def expired_outcome(job, approval, source_path):
         """Query-only handling for an authentic but expired envelope.

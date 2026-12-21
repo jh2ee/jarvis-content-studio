@@ -234,6 +234,40 @@ class DotReviewFixTest(unittest.TestCase):
         self.assertEqual(out[0]["status"], "rejected")
         self.assertEqual(client.calls, [])
 
+    def test_default_path_expiry_mid_scan_never_edits(self):
+        # Regression (dot, PR #14 a0b819a): the CLI passes neither
+        # now nor clock, so fresh_now() must re-read the wall clock
+        # before the edit. The first job's edit takes >1s; the second
+        # envelope (ttl 1s) expires during the scan and must not edit.
+        import time as time_mod
+
+        class SlowFirstClient(FakeClient):
+            def job_result(self, job_id):
+                return {"job_status": "unknown"}
+
+            def edit_project(self, kind, name, revision, edits):
+                if not self.calls:
+                    time_mod.sleep(1.2)
+                return super().edit_project(kind, name, revision, edits)
+
+        real_now = int(time_mod.time())
+        first = job_envelope.mint_envelope(
+            job(job_id="job-0"), "muse", "lee", KEY, now=real_now,
+            ttl_seconds=3600)
+        second = job_envelope.mint_envelope(
+            job(job_id="job-1"), "muse", "lee", KEY, now=real_now,
+            ttl_seconds=1)
+        (self.inbox / "job-0.json").write_text(json.dumps(first))
+        (self.inbox / "job-1.json").write_text(json.dumps(second))
+        client = SlowFirstClient()
+        out = remote_runner.run_once(self.inbox, self.receipts,
+                                     {"reel:demo"}, client, key=KEY,
+                                     require_envelope=True)
+        by_id = {r["job_id"]: r["status"] for r in out}
+        self.assertEqual(by_id["job-0"], "applied")
+        self.assertEqual(by_id["job-1"], "rejected")
+        self.assertEqual(len(client.calls), 1)  # expired job never edited
+
     def test_stale_revision_envelope_fails_project_unchanged(self):
         import io
         from urllib.error import HTTPError
