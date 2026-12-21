@@ -105,6 +105,41 @@ class DoctorTest(unittest.TestCase):
         self.assertIn("Conda", joined)
         self.assertIn("codex login status", joined)
 
+    def test_codex_install_hint_checks_status_before_login(self):
+        # dot PR #11 Mac finding: a fresh CLI install picked up the
+        # existing login, so the hint must ask for `codex login status`
+        # first and only send the user to `codex login` when logged out.
+        hint = doctor.CODEX_INSTALL_HINT
+        self.assertLess(hint.index("`codex login status`"),
+                        hint.index("`codex login`"))
+        root = Path(__file__).resolve().parents[2]
+        env = (root / "ENVIRONMENT.md").read_text()
+        self.assertLess(env.index("codex login status"),
+                        env.index("\ncodex login\n"))
+
+    def test_bundled_fonts_match_reel_references_and_sums(self):
+        # Phase 0: fresh clones 404'd on every designated font. The
+        # files Reel.tsx loads must ship in public/fonts with OFL
+        # licenses and SHA-256 sums recorded in FONTS.md.
+        import hashlib
+        import re
+        root = Path(__file__).resolve().parents[2]
+        reel = (root / "reels-pipeline" / "src" / "Reel.tsx").read_text()
+        refs = re.findall(r"staticFile\('fonts/([^']+)'\)", reel)
+        self.assertEqual(len(refs), 4)
+        fonts_dir = root / "reels-pipeline" / "public" / "fonts"
+        manifest = (fonts_dir / "FONTS.md").read_text()
+        for ref in refs:
+            path = fonts_dir / ref
+            self.assertTrue(path.is_file(), ref)
+            self.assertGreater(path.stat().st_size, 10_000, ref)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertIn(digest, manifest, ref)
+        for license_name in ("LICENSE-Pretendard.txt",
+                             "LICENSE-JetBrainsMono.txt"):
+            text = (fonts_dir / license_name).read_text()
+            self.assertIn("SIL Open Font License", text)
+
     def test_hints_codex_login_only_and_all_ok(self):
         hints = doctor.tool_hints(self._checks(logged_in=False))
         self.assertEqual(len(hints), 1)
