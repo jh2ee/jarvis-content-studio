@@ -14,9 +14,12 @@ bash scripts/setup.sh --render
 
 Verified 2026-12-20 from a clean source copy (existing node_modules reused;
 a from-scratch dependency install is not yet verified): gate PASS (3 scenes, 10.0s),
-render produced a 10.0s MP4. Fonts under `public/fonts/` are not committed;
-without them the renderer falls back to system fonts (404s in the log are
-expected). Drop Pretendard / JetBrains Mono files there for the intended look.
+render produced a 10.0s MP4. The designated fonts (Pretendard
+Black/ExtraBold/Bold, JetBrains Mono Bold) are committed under
+`public/fonts/` with OFL 1.1 licenses and provenance in
+`public/fonts/FONTS.md`. Fonts are included; clean-clone Mac render
+verification (font 404 count 0, designated typefaces loaded) is still
+pending, so do not treat bundling alone as render-verified.
 
 ## Your own manuscript
 

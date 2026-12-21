@@ -42,9 +42,13 @@ ffprobe -version
 
 Only needed for local-agent (Codex) calls; skip it for editor/render use.
 Install the Codex CLI as its own step (for example
-`npm install -g @openai/codex`), then log in and verify:
+`npm install -g @openai/codex`). After installing, check the existing
+login state first — a fresh CLI install often picks up an existing
+login, in which case no new login is needed:
 
 ```sh
+codex login status
+# Only if that reports you are not logged in:
 codex login
 codex login status
 ```
@@ -79,8 +83,12 @@ venv.
 
 ## Public demo vs production assets
 
-The public demo generates SFX/BGM locally. Custom fonts are not shipped; verify
-the system-font fallback and Hangul on the machine you use. The original voice
+The public demo generates SFX/BGM locally. The designated fonts
+(Pretendard Black/ExtraBold/Bold, JetBrains Mono Bold) ship in
+`reels-pipeline/public/fonts/` with their OFL 1.1 licenses, versions,
+sources and SHA-256 sums in `FONTS.md` there. Fonts are included;
+clean-clone Mac render verification (font 404 count 0, designated
+typefaces loaded) is still pending. The original voice
 generation depends on a Muse-only TTS executable. Transfer real work and
 authorized audio privately, not in a public commit.
 
