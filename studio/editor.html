@@ -65,7 +65,7 @@ footer{border-top:1px solid var(--line);background:var(--panel);padding:10px 14p
   <button id="save">저장</button><button id="saveAs">새 이름으로 저장</button>
   <button id="validate">검증</button>
   <button id="export" class="acc">내보내기(렌더)</button>
-  <span id="msg"></span>
+  <a id="render-link" hidden target="_blank" rel="noopener">MP4 열기</a><span id="msg"></span>
 </header>
 <main>
   <div class="rail" id="rail"></div>
@@ -526,16 +526,22 @@ async function validate(){
 }
 async function exportRender(){
   if(!await save())return;
+  const outputLink=$('#render-link');outputLink.hidden=true;
   const url=kind==='card'?`/api/cards/${proj}/render`:'/api/reels/render';
   const body=kind==='card'?undefined:JSON.stringify({composition:proj});
-  await api(url,{method:'POST',headers:{'Content-Type':'application/json'},body});
+  const job=await api(url,{method:'POST',headers:{'Content-Type':'application/json'},body});
+  if(job.error){msg('렌더 차단: '+job.error.slice(-360));return;}
   msg('렌더 실행 중…');
   const t=setInterval(async()=>{
-    const js=await api('/api/jobs');
-    if(js[0]&&js[0].status!=='running'){
-      clearInterval(t);
-      msg(js[0].status==='done'?'렌더 완료':'렌더 실패: '+js[0].log.slice(-220));
-    }},2500);
+    try{
+      const js=await api('/api/jobs'),j=js.find(x=>x.id===job.id);
+      if(j&&j.status!=='running'){
+        clearInterval(t);
+        msg(j.status==='done'?'렌더 완료':'렌더 실패: '+j.log.slice(-220));
+        if(j.status==='done'&&job.output){outputLink.href=job.output;outputLink.hidden=false;}
+      }
+    }catch(e){clearInterval(t);msg('렌더 상태를 확인하지 못했습니다. 서버 연결을 확인하세요.');}
+  },2500);
 }
 init();
 </script></body></html>

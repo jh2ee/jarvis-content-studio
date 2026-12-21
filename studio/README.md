@@ -88,3 +88,8 @@ python -m studio.studioctl validate water-bottle-draft
 새 작업에는 안전하게 별도 이름을 쓴다. 실제 소스 확인과 렌더는 에디터에서
 별도로 진행한다. 카드는 `create card …`로 추가하며 카드 검증은
 에디터의 렌더 단계에서 수행한다.
+
+릴스 내보내기는 현재 저장한 원고의 사본을 먼저 검증하고, 같은 사본을
+Remotion에 넘긴다. 유효한 원고로 렌더·오디오 정규화가 모두 끝났을 때만
+`reels-pipeline/out/<프로젝트명>-final.mp4`를 교체한다. 검증 차단과
+실패는 기존 정상 MP4를 보존한다.

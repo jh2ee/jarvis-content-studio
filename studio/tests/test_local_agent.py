@@ -77,6 +77,32 @@ class LocalAgentTest(unittest.TestCase):
         code, _ = self.post('릴스', origin='https://other.example')
         self.assertEqual(code, 403)
 
+    def test_unsourced_agent_project_is_blocked_before_render(self):
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, "examples").mkdir()
+            scripts = Path(root, "scripts")
+            scripts.mkdir()
+            real = Path(server.REELS, "scripts", "validate.py")
+            (scripts / "validate.py").write_text(real.read_text())
+            body = self.post("검증 대상")[1]
+            body["doc"]["cta_material_ready"] = True
+            def request(route, payload):
+                req = Request(self.url + route, data=json.dumps(payload).encode(),
+                              headers={"Origin": self.url, "Content-Type":"application/json"})
+                try:
+                    return urlopen(req, timeout=8)
+                except HTTPError as e:
+                    return e
+            with patch.object(server, "REELS", root):
+                with request("/api/projects/new", {"kind":"reel", "name":"fixture", "doc":body["doc"]}) as created:
+                    self.assertEqual(created.status, 200)
+                with urlopen(self.url + "/editor?project=reel%3Afixture", timeout=8) as editor:
+                    self.assertEqual(editor.status, 200)
+                with request("/api/reels/render", {"composition":"fixture"}) as outcome:
+                    self.assertEqual(outcome.status, 422)
+                    self.assertIn("출처", json.load(outcome)["error"])
+            self.assertEqual(list(Path(root, "out").glob("*.mp4")), [])
+
     def test_invalid_output_and_cli_failure_are_explicit(self):
         self.assertEqual(self.post('bad')[0], 502)
         code, result = self.post('fail')

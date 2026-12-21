@@ -6,15 +6,15 @@
 접속: http://localhost:8770
 의존성: Python 표준 라이브러리만.
 """
-import argparse, json, mimetypes, os, re, subprocess, sys, threading, time
+import argparse, json, mimetypes, os, re, subprocess, sys, tempfile, threading, time
 from importlib.util import find_spec
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
 if __package__:
-    from . import local_agent
+    from . import local_agent, reel_export
 else:
-    import local_agent
+    import local_agent, reel_export
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 AGENT = os.path.dirname(ROOT)
@@ -104,22 +104,40 @@ def atomic_write(path, text):
     os.replace(tmp, path)
 
 
-def run_job(name, cmd, cwd):
+def create_manuscript(path, doc):
+    # Publish a complete file without replacing a concurrent creator's draft.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+                                     dir=os.path.dirname(path), prefix=".new-") as tmp:
+        scratch = tmp.name
+        try:
+            json.dump(doc, tmp, ensure_ascii=False, indent=2)
+            tmp.close()
+            os.link(scratch, path)
+        finally:
+            os.unlink(scratch)
+
+
+def queue_job(name, action):
     with LOCK:
         JOB_SEQ[0] += 1
         jid = str(JOB_SEQ[0])
-    JOBS[jid] = {"id": jid, "name": name, "status": "running",
-                 "started": time.strftime("%H:%M:%S"), "log": ""}
+        JOBS[jid] = {"id": jid, "name": name, "status": "running",
+                     "started": time.strftime("%H:%M:%S"), "log": ""}
     def work():
         try:
-            r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=1800)
-            JOBS[jid]["status"] = "done" if r.returncode == 0 else "failed"
-            JOBS[jid]["log"] = (r.stdout + r.stderr)[-4000:]
+            status, log = action()
+            JOBS[jid].update(status=status, log=log[-4000:])
         except Exception as e:
-            JOBS[jid]["status"] = "failed"
-            JOBS[jid]["log"] = str(e)
+            JOBS[jid].update(status="failed", log=str(e)[-4000:])
     threading.Thread(target=work, daemon=True).start()
     return JOBS[jid]
+
+
+def run_job(name, cmd, cwd):
+    def action():
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=1800)
+        return ("done" if r.returncode == 0 else "failed", r.stdout + r.stderr)
+    return queue_job(name, action)
 
 
 def agent_draft(body):
@@ -336,7 +354,8 @@ class H(BaseHTTPRequestHandler):
             p = os.path.join(REELS, "examples", m.group(1) + ".json")
             if not os.path.exists(p):
                 return self.send_json({"error": "no manuscript"}, 404)
-            return self.send_json({"name": m.group(1), "text": open(p).read()})
+            with open(p, encoding="utf-8") as f:
+                return self.send_json({"name": m.group(1), "text": f.read()})
         if path == "/api/templates":
             p = os.path.join(REELS, "templates", "templates.json")
             return self.send_json(json.load(open(p)) if os.path.exists(p) else {})
@@ -414,10 +433,11 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({"error": "이름은 영문/숫자/- 만, doc 필요"}, 400)
             if kind == "reel":
                 p = os.path.join(REELS, "examples", name + ".json")
-                if os.path.exists(p):
-                    return self.send_json({"error": "이미 있는 이름"}, 409)
                 doc["id"] = name
-                open(p, "w").write(json.dumps(doc, ensure_ascii=False, indent=2))
+                try:
+                    create_manuscript(p, doc)
+                except FileExistsError:
+                    return self.send_json({"error": "이미 있는 이름"}, 409)
             elif kind == "card":
                 d = os.path.join(CARDS, "produced", "cards", name)
                 if os.path.exists(d):
@@ -471,16 +491,26 @@ class H(BaseHTTPRequestHandler):
                                    "log": (r.stdout + r.stderr)[-3000:]})
         if path == "/api/reels/render":
             comp = self.body_json().get("composition", "")
-            if not re.match(r"^[\w-]+$", comp):
+            if not isinstance(comp, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,59}", comp):
                 return self.send_json({"error": "bad composition"}, 400)
-            # 렌더 후 -14 LUFS 정규화까지가 한 잡 (ram-v7 -19.1 LUFS 결함 재발 방지)
-            job = run_job(f"릴스 렌더+정규화 {comp}",
-                          ["bash", "-c",
-                           f"npx remotion render src/index.ts {comp} "
-                           f"out/{comp}-studio.mp4 --codec=h264 --crf=19 && "
-                           f"{sys.executable} scripts/finish_audio.py "
-                           f"out/{comp}-studio.mp4 out/{comp}-final.mp4"], REELS)
-            return self.send_json(job)
+            path = os.path.join(REELS, "examples", comp + ".json")
+            try:
+                with open(path, "rb") as f:
+                    raw = f.read(reel_export.MAX_MANUSCRIPT + 1)
+                snapshot = reel_export.prepare(REELS, comp, raw)
+            except FileNotFoundError:
+                return self.send_json({"error": "저장된 원고를 찾을 수 없습니다."}, 404)
+            except reel_export.ExportError as e:
+                return self.send_json({"error": str(e)}, e.status)
+            def action():
+                with snapshot:
+                    return "done", snapshot.render()
+            try:
+                job = queue_job(f"릴스 렌더+정규화 {comp}", action)
+            except Exception:
+                snapshot.close()
+                raise
+            return self.send_json({**job, "output": f"/reels/out/{comp}-final.mp4"})
         return self.send_json({"error": "not found"}, 404)
 
 
