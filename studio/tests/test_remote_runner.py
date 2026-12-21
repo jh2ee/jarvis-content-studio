@@ -541,6 +541,46 @@ class JobLedgerTest(unittest.TestCase):
         self.assertEqual((code, payload["job_status"]), (200, "applied"))
         self.assertEqual(self.updates, 1)
 
+    def test_final_ledger_write_failure_after_save_recovers(self):
+        # dot PR #14 (5cc970e): only the final ledger write fails,
+        # after the manuscript save. That is not "manuscript
+        # unchanged": the response is a retryable 503 with the job
+        # still "prepared" on disk and the manuscript already at the
+        # applied revision. Recovery returns that same revision and
+        # never re-edits.
+        real_write = self.server._ledger_write
+
+        def fail_finalize(data):
+            if data.get("job-1", {}).get("state") == "applied":
+                raise self.server.LedgerUnavailableError("disk full")
+            return real_write(data)
+
+        self.server._ledger_write = fail_finalize
+        try:
+            code, payload = self.apply()
+        finally:
+            self.server._ledger_write = real_write
+        self.assertEqual(code, 503)
+        self.assertEqual(payload["error_code"], "ledger_unavailable")
+        self.assertTrue(payload["retryable"])
+        self.assertEqual(payload["job_status"], "prepared")
+        applied_text = '{"scenes": [{"caption": "새 자막"}]}'
+        applied_revision = self.agent_edit.revision(applied_text)
+        self.assertEqual(payload["applied_revision"], applied_revision)
+        # Manuscript did change; on-disk ledger is still prepared.
+        self.assertEqual(Path(self.path).read_text(), applied_text)
+        ledger = json.loads(Path(self.server.JOB_LEDGER).read_text())
+        self.assertEqual(ledger["job-1"]["state"], "prepared")
+        self.assertEqual(self.updates, 1)
+        # Recovery: resend finalizes and returns the same revision.
+        code, payload = self.apply()
+        self.assertEqual((code, payload["job_status"]), (200, "applied"))
+        self.assertTrue(payload["recovered"])
+        self.assertEqual(payload["revision"], applied_revision)
+        self.assertEqual(self.updates, 1)  # no re-edit
+        ledger = json.loads(Path(self.server.JOB_LEDGER).read_text())
+        self.assertEqual(ledger["job-1"]["state"], "applied")
+
     def test_unreadable_ledger_path_is_503_not_empty(self):
         Path(self.server.JOB_LEDGER).mkdir()
         code, payload = self.apply()

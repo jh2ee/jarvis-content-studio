@@ -117,6 +117,81 @@ class AgentToolsTest(unittest.TestCase):
         text = self.client.request(self.path)["text"]
         self.assertEqual(text.count('"caption": "new"'), 1)
 
+    def test_expired_applied_envelope_ledger_outage_http(self):
+        # dot PR #14 (5cc970e): the needed case is an envelope that
+        # already applied before expiry, then the ledger breaks.
+        # Over the real Studio HTTP path the expired resend must only
+        # retry the ledger query (edit calls: 0, no rejection), and
+        # after recovery it must receive the existing applied
+        # revision receipt, still with 0 edit calls.
+        from studio import job_envelope, remote_runner
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        ledger = tmp / "ledger.json"
+        self.enterContext(patch.object(server, "JOB_LEDGER", str(ledger)))
+        key = b"k" * 48
+        now = 1_800_000_000
+        rev = self.client.request(self.path)["revision"]
+        job = {"job_id": "job-expired-1", "kind": "reel", "name": "draft",
+               "revision": rev, "edits": [{"index": 1, "caption": "new"}]}
+        env = job_envelope.mint_envelope(job, "muse", "lee", key,
+                                         now=now, ttl_seconds=60)
+        inbox = tmp / "inbox"
+        inbox.mkdir()
+        (inbox / "job-expired-1.json").write_text(json.dumps(env))
+
+        class CountingClient:
+            """Delegates to the real HTTP client, counts edit calls."""
+            def __init__(self, inner):
+                self.inner, self.edits, self.queries = inner, 0, 0
+            def edit_project(self, kind, name, revision, edits,
+                             job_id=None, job_digest=None):
+                self.edits += 1
+                return self.inner.edit_project(
+                    kind, name, revision, edits,
+                    job_id=job_id, job_digest=job_digest)
+            def job_result(self, job_id):
+                self.queries += 1
+                return self.inner.job_result(job_id)
+
+        client = CountingClient(self.client)
+        # Apply while valid; receipt lands in the first receipts dir.
+        out = remote_runner.run_once(inbox, tmp / "receipts1",
+                                     {"reel:draft"}, client, now=now,
+                                     key=key, require_envelope=True)
+        self.assertEqual(out[0]["status"], "applied")
+        applied_revision = out[0]["applied_revision"]
+        self.assertEqual(client.edits, 1)
+        saved_ledger = ledger.read_text()
+
+        # Receipt lost, envelope now expired, ledger corrupt: the
+        # resend may only retry the query. No edit, no rejection.
+        ledger.write_text("{broken")
+        client.edits = 0
+        out = remote_runner.run_once(inbox, tmp / "receipts2",
+                                     {"reel:draft"}, client,
+                                     now=now + 3600, key=key,
+                                     require_envelope=True)
+        self.assertEqual(out[0]["status"], "retrying")
+        self.assertEqual(client.edits, 0)
+        self.assertFalse((tmp / "receipts2" / "job-expired-1.json").exists())
+        self.assertFalse((tmp / "receipts2" / "rejected"
+                          / "job-expired-1.json").exists())
+        self.assertEqual(ledger.read_text(), "{broken")
+
+        # Ledger restored: after backoff the query recovers the
+        # existing revision receipt, still without any edit call.
+        ledger.write_text(saved_ledger)
+        out = remote_runner.run_once(inbox, tmp / "receipts2",
+                                     {"reel:draft"}, client,
+                                     now=now + 7200, key=key,
+                                     require_envelope=True)
+        self.assertEqual(out[0]["status"], "applied")
+        self.assertTrue(out[0]["recovered"])
+        self.assertEqual(out[0]["applied_revision"], applied_revision)
+        self.assertEqual(client.edits, 0)
+        text = self.client.request(self.path)["text"]
+        self.assertEqual(text.count('"caption": "new"'), 1)
+
     def test_import_and_place_generated_image(self):
         buf = BytesIO()
         Image.new("RGB",(8,8)).save(buf,format="PNG")

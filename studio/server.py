@@ -40,8 +40,11 @@ class LedgerUnavailableError(RuntimeError):
 
     This is never an empty ledger: treating a read/parse failure as
     "no applied history" could re-apply a job or overwrite the only
-    receipt record. Callers must fail retryably (503) and leave both
-    the manuscript and the ledger file untouched.
+    receipt record. Callers must fail retryably (503). A failure
+    before the manuscript save leaves manuscript and ledger
+    untouched; a failure of the final ledger write after the save
+    leaves the job "prepared" with the manuscript already at the
+    applied revision, which recovery finalizes without re-editing.
     """
 
 
@@ -186,7 +189,20 @@ def _apply_job_revision(path, expected, update, job_id, job_digest, project):
         _ledger_write(ledger)
         atomic_write(path, text)
         ledger[job_id]["state"] = "applied"
-        _ledger_write(ledger)
+        try:
+            _ledger_write(ledger)
+        except LedgerUnavailableError:
+            # Post-save failure: the manuscript already sits at the
+            # applied revision and the on-disk ledger still says
+            # "prepared", so applied-or-not is undecided from this
+            # response alone. Report it retryably with the applied
+            # revision; recovery (resend / job-result) finalizes the
+            # prepared entry and returns that revision, no re-edit.
+            return 503, {"error": "원고 저장 후 작업 원장 확정에 실패했습니다. "
+                                  "적용 여부를 조회로 확인하세요.",
+                         "error_code": "ledger_unavailable",
+                         "retryable": True, "job_status": "prepared",
+                         "applied_revision": applied}
         return 200, {"ok": True, "backup": "최근 10개", "revision": applied,
                      "job_status": "applied"}
 
