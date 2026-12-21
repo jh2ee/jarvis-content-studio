@@ -355,6 +355,7 @@ export const GridScene: React.FC<{scene: Scene; theme: T}> = ({scene, theme}) =>
 
 export const SceneBody: React.FC<{scene: Scene; theme: T}> = ({scene, theme}) => {
   switch (scene.type) {
+    case 'studio-note':
     case 'hook': return <HookScene scene={scene} theme={theme} />;
     case 'tier': return <TierScene scene={scene} theme={theme} />;
     case 'terminal': return <TerminalScene scene={scene} theme={theme} />;
