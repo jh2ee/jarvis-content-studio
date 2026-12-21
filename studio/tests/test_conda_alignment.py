@@ -7,7 +7,7 @@ class RouteTest(unittest.TestCase):
         calls = []
         handler = object.__new__(server.H)
         handler.path = path
-        handler.body_json = lambda: {"example":"demo"}
+        handler.mutation = lambda limit: {"example":"demo"}
         handler.send_json = lambda doc, code=200: (code, doc)
         with patch.object(server, "find_spec", return_value=object() if available else None, create=True), patch.object(server, "run_job", side_effect=lambda *a: calls.append(a) or {"queued":True}):
             result = getattr(handler, method)()

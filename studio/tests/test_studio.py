@@ -11,7 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def req(method, path, body=None):
     r = urllib.request.Request(BASE + path, method=method,
         data=json.dumps(body).encode() if body is not None else None,
-        headers={"Content-Type": "application/json"})
+        headers={"Content-Type": "application/json", "Origin": BASE})
     try:
         with urllib.request.urlopen(r, timeout=30) as resp:
             return resp.status, json.loads(resp.read() or b"{}")
@@ -36,6 +36,7 @@ class StudioTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.proc.terminate()
+        cls.proc.wait(timeout=5)
 
     def test_health(self):
         code, d = req("GET", "/api/health")

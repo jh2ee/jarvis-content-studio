@@ -35,6 +35,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px
 <script>
 const $=s=>document.querySelector(s), main=$('#main');
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let cardRevision=null;
 const api=(u,o)=>fetch(u,o).then(r=>r.json());
 const MENUS=[['home','🏠','대시보드'],['cards','🃏','카드뉴스'],['reels','🎬','릴스'],
  ['editor','✂️','통합 에디터'],['player','▶️','릴스 플레이어'],['templates','🧩','편집 템플릿'],['docs','📐','규칙·문서'],['gallery','🖼️','제작물 갤러리']];
@@ -72,6 +73,7 @@ async function cards(){
 async function cardDetail(slug){
   const cs=await api('/api/cards'),c=cs.find(x=>x.slug===slug);
   const m=c.has_manuscript?await api(`/api/cards/${slug}/manuscript`):null;
+  cardRevision=m?.revision;
   main.innerHTML=`<h2>${esc(slug)}</h2><p class="desc">${esc(c.account)} · ${c.slides.length}장</p>
   <div class="slides">${c.slides.map(s=>`<img src="${s}" alt="">`).join('')}</div>
   ${m?`<h2 style="margin-top:20px">원고 (JSON)</h2>
@@ -83,12 +85,13 @@ async function cardDetail(slug){
 }
 async function saveManu(slug){
   const r=await api(`/api/cards/${slug}/manuscript`,{method:'PUT',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({text:$('#manu').value})});
+    body:JSON.stringify({text:$('#manu').value,revision:cardRevision})});
+  if(r.ok)cardRevision=r.revision;
   $('#msg').textContent=r.ok?'저장 완료 (백업 '+r.backup+')':'오류: '+r.error;return r.ok;
 }
 async function renderCard(slug){
   if(!await saveManu(slug))return;
-  await api(`/api/cards/${slug}/render`,{method:'POST'});
+  await api(`/api/cards/${slug}/render`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
   $('#msg').textContent='렌더 실행 중…';
   const t=setInterval(async()=>{await jobs('#jobs');
     const js=await api('/api/jobs');

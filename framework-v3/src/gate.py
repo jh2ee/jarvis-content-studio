@@ -31,13 +31,15 @@
     거부한다. 캡처 사용 덱은 캡션에 '실제 캡처' 표기 필수.
     상태 동기화는 src/capture_slots.py (produce/render가 자동 실행).
 """
-import json, math, os
+import hashlib, json, math, os, re
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _load(name):
-    return json.load(open(os.path.join(ROOT, "assets", name)))
+    path = Path(ROOT) / "assets" / name
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 # 모듈 로드 시점 값 (validate_*는 매번 새로 읽는다 — 캡처 파일이
@@ -57,15 +59,36 @@ _fresh_cache = {}
 
 def _fresh(name):
     path = os.path.join(ROOT, "assets", name)
-    mtime = os.path.getmtime(path)
-    if _fresh_cache.get(name, (None,))[0] != mtime:
-        _fresh_cache[name] = (mtime, json.load(open(path)))
+    mtime = os.path.getmtime(path) if os.path.exists(path) else None
+    if name not in _fresh_cache or _fresh_cache[name][0] != mtime:
+        _fresh_cache[name] = (mtime, _load(name))
     return _fresh_cache[name][1]
 
 
-def asset_meta(image_path):
-    return _fresh("asset-registry.json").get(
-        os.path.basename(image_path or ""))
+def asset_meta(image_path, base=None):
+    if image_path and image_path.startswith("studio-assets/"):
+        match = re.fullmatch(r"studio-assets/([0-9a-f]{64})[.]png", image_path)
+        if not match or not base:
+            return None
+        ident = match[1]
+        root = Path(base).resolve()
+        path = root / image_path
+        descriptor = path.with_suffix(".json")
+        if not path.resolve().is_relative_to(root) or not descriptor.resolve().is_relative_to(root):
+            return None
+        try:
+            if path.stat().st_size > 20 * 1024 * 1024 or descriptor.stat().st_size > 8192:
+                return None
+            meta = json.loads(descriptor.read_text(encoding="utf-8"))
+            if (not isinstance(meta, dict) or meta.get("asset_id") != ident or
+                    meta.get("source") != "ai_generated" or not isinstance(meta.get("tags"), list) or
+                    not isinstance(meta.get("rights"), str) or not meta["rights"].strip() or
+                    hashlib.sha256(path.read_bytes()).hexdigest() != ident):
+                return None
+            return meta
+        except (OSError, ValueError):
+            return None
+    return _fresh("asset-registry.json").get(os.path.basename(image_path or ""))
 
 
 def usages(slide):
@@ -134,7 +157,7 @@ def validate_deck(doc, base=None):
                           "자산 관련성을 검사할 수 있다")
         for img, focus, zoom in usages(s):
             name = os.path.basename(img)
-            meta = asset_meta(img)
+            meta = asset_meta(img, base)
             if meta is None:
                 errors.append(f"{tag}: 자산 '{name}'이 레지스트리에 없음 "
                               "(출처·태그 불명 자산 금지)")

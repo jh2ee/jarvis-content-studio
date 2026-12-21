@@ -1,0 +1,2 @@
+# Optional local stdio adapter; install in the existing project Conda environment.
+mcp==1.29.0
