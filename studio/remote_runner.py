@@ -21,6 +21,17 @@ Safety contract (agreed in #jarvis-hq, 2026-12-20):
   failure. A plain revision-conflict 409 stays terminal. A job the
   owner cancelled in the UI while it was confirmed unapplied comes
   back as ``cancelled`` and is never applied on resend.
+- Envelope verification stage only: authenticated delivery transport
+  and receipt return are a separate follow-up. Jobs may arrive as
+  signed approval envelopes
+  (studio/job_envelope.py) over an untrusted channel such as a Slack
+  thread. The channel text is never authority; the runner verifies
+  the HMAC signature, the approval binding (requester, project,
+  edits digest, base revision, job_id), and expiry before applying —
+  and again immediately before the edit call. An expired envelope is
+  query-only: a confirmed empty ledger is an expiry rejection, while
+  a ledger query failure retries the query instead of rejecting.
+  With require_envelope, unsigned plain jobs are rejected outright.
 - Transient failures (Studio down, timeout, HTTP 5xx) never write a
   terminal receipt: an attempt record with backoff is kept and the job
   is retried after Studio recovers. A lost response is ambiguous, so
@@ -90,6 +101,27 @@ def write_receipt(receipts, receipt):
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
+    return target, True
+
+
+def write_rejected(receipts, record, source_digest):
+    """Write a rejection record separate from formal receipts.
+
+    A rejection must never occupy receipts/<job_id>.json: a later valid
+    job with the same job_id (re-approved after expiry, fixed edits)
+    has to be able to apply and write the formal receipt.
+    """
+    folder = Path(receipts) / "rejected"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / (record["job_id"] + ".json")
+    if target.exists():
+        prior = _read_json(target)
+        if prior.get("source_digest") == source_digest:
+            return target, False
+    data = {**record, "source_digest": source_digest}
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+    os.replace(tmp, target)
     return target, True
 
 
@@ -172,17 +204,26 @@ def _write_attempt(receipts, job, error, now):
     return record
 
 
+class LedgerUnavailableError(RuntimeError):
+    """The ledger could not be asked, so applied-or-not is unconfirmed.
+
+    Distinct from a confirmed "no applied record": callers handling an
+    expired envelope must retry the query, not record a rejection.
+    """
+
+
 def _recover_applied(client, job):
     """Ask Studio's ledger; return an applied receipt or None.
 
-    None means the ledger has no applied record (unknown / prepared but
-    not saved), so applying (again) is safe: the server itself dedupes
-    by job_id. A ledger query failure also returns None only when the
-    job was never attempted; callers pass ambiguous=True handling.
+    None means the ledger confirmed there is no applied record
+    (unknown / prepared but not saved), so applying (again) is safe:
+    the server itself dedupes by job_id. If the ledger cannot be
+    asked at all, LedgerUnavailableError is raised instead of
+    pretending the history was confirmed empty.
     """
     query = getattr(client, "job_result", None)
     if query is None:
-        return None
+        raise LedgerUnavailableError("원장 조회 수단이 없어 적용 이력을 확인할 수 없습니다.")
     result = query(job["job_id"])  # may raise transient errors
     if isinstance(result, dict) and result.get("job_status") == "cancelled":
         # Owner cancelled it in the UI while confirmed unapplied; the
@@ -203,31 +244,130 @@ def _recover_applied(client, job):
     return None
 
 
-def run_once(inbox, receipts, allowlist, client, now=None):
-    """Apply every new job in inbox once. Return receipts/attempt records."""
+def run_once(inbox, receipts, allowlist, client, now=None, key=None,
+             require_envelope=False, clock=None):
+    """Apply every new job in inbox once. Return receipts/attempt records.
+
+    ``clock`` (callable returning epoch seconds) is consulted again
+    immediately before each edit call, so an envelope that expires
+    between scan start and the edit is never applied.
+    """
     inbox, receipts = Path(inbox), Path(receipts)
-    now = time.time() if now is None else now
+    explicit_now = now is not None
+    if now is None:
+        now = clock() if clock is not None else time.time()
     out = []
+
+    def fresh_now():
+        if clock is not None:
+            return clock()
+        if explicit_now:
+            # Deterministic caller (tests): the supplied scan time is
+            # the intended "now" for the whole run.
+            return now
+        # Operational default (CLI passes neither now nor clock):
+        # re-read the wall clock so an envelope expiring mid-scan is
+        # caught immediately before the edit call.
+        return time.time()
+
+    def expired_outcome(job, approval, source_path):
+        """Query-only handling for an authentic but expired envelope.
+
+        Never edits. A ledger answer of "applied" recovers the formal
+        receipt; a confirmed "no applied record" is an expiry
+        rejection; a ledger query failure (transient or unavailable)
+        is neither — it records a retry attempt so the query is
+        retried instead of telling the owner to re-approve blindly.
+        """
+        existing = receipts / (job["job_id"] + ".json")
+        if existing.exists():
+            return
+        attempt = _read_json(_attempt_path(receipts, job["job_id"]))
+        if attempt.get("next_retry_at", 0) > now:
+            return  # ledger query backoff still running
+        try:
+            recovered = _recover_applied(client, job)
+        except Exception as exc:
+            out.append(_write_attempt(
+                receipts, job,
+                f"만료 봉투 원장 조회 실패(재시도 예정): {exc}", now))
+            return
+        _attempt_path(receipts, job["job_id"]).unlink(missing_ok=True)
+        if recovered is not None:
+            if approval is not None:
+                recovered = {**recovered, "approval": {
+                    k: approval.get(k) for k in
+                    ("requester", "approver", "expires_at")}}
+            _, created = write_receipt(receipts, recovered)
+            if created:
+                out.append(recovered)
+        else:
+            receipt = {"job_id": job["job_id"], "status": "rejected",
+                       "error": "만료된 승인입니다. 새로 승인받아 주세요."}
+            source = hashlib.sha256(source_path.read_bytes()).hexdigest()
+            _, created = write_rejected(receipts, receipt, source)
+            if created:
+                out.append(receipt)
     if not inbox.is_dir():
         return out
     for path in sorted(inbox.glob("*.json")):
         if path.name.endswith(".attempt.json"):
             continue
+        approval = None
+        expired_job = None
+        envelope_obj = None
         try:
             raw = path.read_bytes()
             if len(raw) > MAX_JOB_BYTES:
                 raise ValueError("작업 파일은 64KiB 이하여야 합니다.")
-            job = validate_job(json.loads(raw), allowlist)
+            parsed = json.loads(raw)
+            from studio.job_envelope import (ExpiredEnvelopeError,
+                                             authenticate_envelope,
+                                             is_envelope, verify_envelope)
+            if is_envelope(parsed):
+                envelope_obj = parsed
+                if key is None:
+                    raise ValueError("서명된 봉투인데 검증 키가 없습니다(--key-file).")
+                try:
+                    job = verify_envelope(parsed, key, now=now)
+                except ExpiredEnvelopeError:
+                    # Authentic but expired: never apply. Query-only
+                    # recovery of an already-applied receipt below.
+                    expired_job = validate_job(
+                        authenticate_envelope(parsed, key, now=now,
+                                              check_expiry=False), allowlist)
+                    approval = parsed["approval"]
+                    job = expired_job
+                else:
+                    approval = parsed["approval"]
+            elif require_envelope:
+                raise ValueError("서명 없는 작업은 거부됩니다. 승인 봉투가 필요합니다.")
+            job = validate_job(job if approval is not None else parsed,
+                               allowlist)
         except (OSError, ValueError) as exc:
             # Unparseable/unsafe jobs get a rejected receipt keyed by file
             # stem when possible, so they are not retried forever.
             stem = path.stem if JOB_ID.fullmatch(path.stem) else "invalid-" + hashlib.sha256(path.name.encode()).hexdigest()[:16]
+            try:
+                inner = json.loads(path.read_bytes())
+                cand = (inner.get("job") or inner).get("job_id")
+                if isinstance(cand, str) and JOB_ID.fullmatch(cand):
+                    stem = cand
+            except Exception:
+                pass
             receipt = {"job_id": stem, "status": "rejected", "error": str(exc)}
-            _, created = write_receipt(receipts, receipt)
+            source = hashlib.sha256(path.read_bytes()).hexdigest() \
+                if path.exists() else stem
+            _, created = write_rejected(receipts, receipt, source)
             if created:
                 out.append(receipt)
             continue
         digest = job_digest(job)
+        if expired_job is not None:
+            # Query-only: recover a formal receipt if Studio's ledger
+            # says this job already applied before expiry. Never edit.
+            expired_outcome(job, approval, path)
+            continue
         existing = receipts / (job["job_id"] + ".json")
         ambiguous = _attempt_path(receipts, job["job_id"]).exists()
         if existing.exists():
@@ -259,6 +399,17 @@ def run_once(inbox, receipts, allowlist, client, now=None):
                 _attempt_path(receipts, job["job_id"]).unlink(missing_ok=True)
                 if created:
                     out.append(recovered)
+                continue
+        if envelope_obj is not None:
+            # Expiry is re-checked immediately before the edit call,
+            # not only at scan start: a long scan must not apply an
+            # envelope that expired while earlier jobs were processed.
+            from studio.job_envelope import (ExpiredEnvelopeError,
+                                             verify_envelope)
+            try:
+                verify_envelope(envelope_obj, key, now=fresh_now())
+            except ExpiredEnvelopeError:
+                expired_outcome(job, approval, path)
                 continue
         try:
             if "job_id" in inspect.signature(client.edit_project).parameters:
@@ -302,6 +453,10 @@ def run_once(inbox, receipts, allowlist, client, now=None):
                        "job_digest": digest,
                        "project": f'{job["kind"]}:{job["name"]}',
                        "error": str(detail)[:500]}
+        if approval is not None:
+            receipt = {**receipt, "approval": {
+                k: approval.get(k) for k in
+                ("requester", "approver", "expires_at")}}
         _, created = write_receipt(receipts, receipt)
         _attempt_path(receipts, job["job_id"]).unlink(missing_ok=True)
         if created:
@@ -316,6 +471,10 @@ def main(argv=None):
     parser.add_argument("--allow", action="append", required=True,
                         help="allowed project as reel:<name> or card:<name> (repeatable)")
     parser.add_argument("--port", type=int, default=8770)
+    parser.add_argument("--key-file",
+                        help="envelope HMAC key file (outside the repo)")
+    parser.add_argument("--require-envelope", action="store_true",
+                        help="reject unsigned plain jobs")
     parser.add_argument("--interval", type=float, default=0,
                         help="poll seconds; 0 runs once and exits")
     args = parser.parse_args(argv)
@@ -327,8 +486,14 @@ def main(argv=None):
         allowlist.add(item)
     from studio.studioctl import StudioClient
     client = StudioClient(args.port)
+    key = None
+    if args.key_file or args.require_envelope:
+        from studio.job_envelope import load_key
+        key = load_key(args.key_file)
     while True:
-        for receipt in run_once(args.inbox, args.receipts, allowlist, client):
+        for receipt in run_once(args.inbox, args.receipts, allowlist, client,
+                                key=key,
+                                require_envelope=args.require_envelope):
             print(json.dumps(receipt, ensure_ascii=False), flush=True)
         if not args.interval:
             return 0

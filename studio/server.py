@@ -35,22 +35,48 @@ JOB_LEDGER = os.path.join(ROOT, ".job-ledger.json")
 JOB_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 
 
+class LedgerUnavailableError(RuntimeError):
+    """The job ledger exists but cannot be read or parsed.
+
+    This is never an empty ledger: treating a read/parse failure as
+    "no applied history" could re-apply a job or overwrite the only
+    receipt record. Callers must fail retryably (503). A failure
+    before the manuscript save leaves manuscript and ledger
+    untouched; a failure of the final ledger write after the save
+    leaves the job "prepared" with the manuscript already at the
+    applied revision, which recovery finalizes without re-editing.
+    """
+
+
+def _ledger_unavailable():
+    return 503, {"error": "작업 원장을 읽을 수 없습니다. 잠시 뒤 다시 시도하세요.",
+                 "error_code": "ledger_unavailable", "retryable": True}
+
+
 def _ledger_read():
     try:
         with open(JOB_LEDGER, encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
+    except (OSError, UnicodeError, ValueError) as e:
+        raise LedgerUnavailableError(str(e)) from e
+    if not isinstance(data, dict) or not all(
+            isinstance(v, dict) for v in data.values()):
+        raise LedgerUnavailableError("작업 원장 형식이 잘못됐습니다.")
+    return data
 
 
 def _ledger_write(data):
     tmp = JOB_LEDGER + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, JOB_LEDGER)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, JOB_LEDGER)
+    except OSError as e:
+        raise LedgerUnavailableError(str(e)) from e
 
 
 def job_ledger_entry(job_id):
@@ -84,7 +110,7 @@ def _reconcile_prepared(ledger, project, current, exclude_job_id=None):
     return blocking, changed
 
 
-def apply_job_revision(path, expected, update, job_id, job_digest, project):
+def _apply_job_revision(path, expected, update, job_id, job_digest, project):
     """Apply one runner job at most once. Returns (status, payload).
 
     Same job_id + same digest after a lost response returns the recorded
@@ -163,12 +189,25 @@ def apply_job_revision(path, expected, update, job_id, job_digest, project):
         _ledger_write(ledger)
         atomic_write(path, text)
         ledger[job_id]["state"] = "applied"
-        _ledger_write(ledger)
+        try:
+            _ledger_write(ledger)
+        except LedgerUnavailableError:
+            # Post-save failure: the manuscript already sits at the
+            # applied revision and the on-disk ledger still says
+            # "prepared", so applied-or-not is undecided from this
+            # response alone. Report it retryably with the applied
+            # revision; recovery (resend / job-result) finalizes the
+            # prepared entry and returns that revision, no re-edit.
+            return 503, {"error": "원고 저장 후 작업 원장 확정에 실패했습니다. "
+                                  "적용 여부를 조회로 확인하세요.",
+                         "error_code": "ledger_unavailable",
+                         "retryable": True, "job_status": "prepared",
+                         "applied_revision": applied}
         return 200, {"ok": True, "backup": "최근 10개", "revision": applied,
                      "job_status": "applied"}
 
 
-def cancel_prepared_job(job_id, path):
+def _cancel_prepared_job(job_id, path):
     """Cancel a prepared job only when it is confirmed unapplied.
 
     The manuscript must still sit at the job's expected revision. If it
@@ -219,6 +258,21 @@ def cancel_prepared_job(job_id, path):
         entry["state"] = "cancelled"
         _ledger_write(ledger)
         return 200, {"ok": True, "job_id": job_id, "job_status": "cancelled"}
+
+
+def apply_job_revision(path, expected, update, job_id, job_digest, project):
+    try:
+        return _apply_job_revision(path, expected, update, job_id,
+                                   job_digest, project)
+    except LedgerUnavailableError:
+        return _ledger_unavailable()
+
+
+def cancel_prepared_job(job_id, path):
+    try:
+        return _cancel_prepared_job(job_id, path)
+    except LedgerUnavailableError:
+        return _ledger_unavailable()
 
 
 def safe_join(base, rel):
@@ -599,7 +653,11 @@ class H(BaseHTTPRequestHandler):
             job_id = parse_qs(urlparse(self.path).query).get("job_id", [""])[0]
             if not JOB_ID_RE.fullmatch(job_id):
                 return self.send_json({"error": "job_id 형식이 잘못됐습니다."}, 400)
-            entry = job_ledger_entry(job_id)
+            try:
+                entry = job_ledger_entry(job_id)
+            except LedgerUnavailableError:
+                code, payload = _ledger_unavailable()
+                return self.send_json(payload, code)
             if entry is None:
                 return self.send_json({"job_id": job_id, "job_status": "unknown"}, 404)
             # A prepared entry whose manuscript already reached the
@@ -616,13 +674,17 @@ class H(BaseHTTPRequestHandler):
                     except OSError:
                         current = None
                     if current is not None:
-                        with PROJECT_LOCK:
-                            ledger = _ledger_read()
-                            _, changed = _reconcile_prepared(
-                                ledger, entry.get("project"), current)
-                            if changed:
-                                _ledger_write(ledger)
-                            status = ledger.get(job_id, entry).get("state", status)
+                        try:
+                            with PROJECT_LOCK:
+                                ledger = _ledger_read()
+                                _, changed = _reconcile_prepared(
+                                    ledger, entry.get("project"), current)
+                                if changed:
+                                    _ledger_write(ledger)
+                                status = ledger.get(job_id, entry).get("state", status)
+                        except LedgerUnavailableError:
+                            code, payload = _ledger_unavailable()
+                            return self.send_json(payload, code)
             return self.send_json({"job_id": job_id, "job_status": status,
                                    "job_digest": entry.get("job_digest"),
                                    "project": entry.get("project"),
@@ -691,6 +753,9 @@ class H(BaseHTTPRequestHandler):
                          "error_code": "revision_conflict", "retryable": False}, 409)
                 text = update(previous)
                 atomic_write(path, text)
+            except LedgerUnavailableError:
+                code, payload = _ledger_unavailable()
+                return self.send_json(payload, code)
             except FileNotFoundError:
                 return self.send_json({"error": "no manuscript"}, 404)
             except (TypeError, ValueError, RecursionError) as e:
@@ -711,7 +776,11 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({"error": str(e)}, 400)
         if path == "/api/tools/job-cancel":
             job_id = body.get("job_id")
-            entry = job_ledger_entry(job_id) if isinstance(job_id, str) else None
+            try:
+                entry = job_ledger_entry(job_id) if isinstance(job_id, str) else None
+            except LedgerUnavailableError:
+                code, payload = _ledger_unavailable()
+                return self.send_json(payload, code)
             kind, _, name = str((entry or {}).get("project", "")).partition(":")
             if entry is not None and not (kind in ("card", "reel")
                                           and agent_edit.SLUG.fullmatch(name)):
