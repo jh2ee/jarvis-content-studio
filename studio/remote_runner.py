@@ -15,6 +15,12 @@ Safety contract (agreed in #jarvis-hq, 2026-12-20):
 - job_id is idempotent: a receipt is written atomically, and a job whose
   receipt already exists is never applied twice. Success is only the
   receipt carrying the applied revision returned by Studio.
+- A 409 carrying ``pending_job_id`` (an earlier job for the same
+  project is still prepared/unsettled) is retryable, not a permanent
+  revision conflict: it backs off and retries like a transient
+  failure. A plain revision-conflict 409 stays terminal. A job the
+  owner cancelled in the UI while it was confirmed unapplied comes
+  back as ``cancelled`` and is never applied on resend.
 - Transient failures (Studio down, timeout, HTTP 5xx) never write a
   terminal receipt: an attempt record with backoff is kept and the job
   is retried after Studio recovers. A lost response is ambiguous, so
@@ -93,9 +99,36 @@ TRANSIENT_MARKERS = ("connection refused", "timed out", "timeout",
                      "적용된 revision을 반환하지 않았습니다")
 
 
+def _error_payload(exc):
+    """Parsed JSON body of an HTTPError, {} when unavailable. Cached."""
+    if not isinstance(exc, HTTPError):
+        return {}
+    payload = getattr(exc, "_studio_payload", None)
+    if payload is None:
+        payload = {}
+        try:
+            raw = exc.read() if exc.fp is not None else b""
+            parsed = json.loads(raw.decode("utf-8")) if raw else {}
+            if isinstance(parsed, dict):
+                payload = parsed
+        except Exception:
+            payload = {}
+        exc._studio_payload = payload
+    return payload
+
+
 def is_transient(exc):
-    """True when retrying later can succeed (Studio down / 5xx / lost reply)."""
+    """True when retrying later can succeed (Studio down / 5xx / lost reply).
+
+    A 409 with pending_job_id means an earlier job for the project is
+    still prepared and unsettled; that clears once the earlier job is
+    retried or cancelled, so it must not terminally fail this job the
+    way a plain revision-conflict 409 does.
+    """
     if isinstance(exc, HTTPError):
+        if exc.code == 409:
+            payload = _error_payload(exc)
+            return bool(payload.get("pending_job_id")) or payload.get("retryable") is True
         return exc.code in (408, 429) or exc.code >= 500
     if isinstance(exc, (URLError, TimeoutError, ConnectionError)):
         return True
@@ -151,6 +184,13 @@ def _recover_applied(client, job):
     if query is None:
         return None
     result = query(job["job_id"])  # may raise transient errors
+    if isinstance(result, dict) and result.get("job_status") == "cancelled":
+        # Owner cancelled it in the UI while confirmed unapplied; the
+        # tombstone means a resend must never apply it.
+        return {"job_id": job["job_id"], "status": "cancelled",
+                "job_digest": job_digest(job),
+                "project": f'{job["kind"]}:{job["name"]}',
+                "error": "미적용 확인 후 UI에서 취소된 작업입니다."}
     if isinstance(result, dict) and result.get("job_status") == "applied" \
             and result.get("applied_revision"):
         if result.get("job_digest") not in (None, job_digest(job)):
@@ -250,13 +290,18 @@ def run_once(inbox, receipts, allowlist, client, now=None):
                            "applied_revision": result["revision"],
                            "editor": result.get("editor")}
         except Exception as exc:
+            payload = _error_payload(exc)
+            detail = payload.get("error") or str(exc)
+            if payload.get("pending_job_id"):
+                detail = f"{detail} (pending_job_id={payload['pending_job_id']})"
             if is_transient(exc):
-                out.append(_write_attempt(receipts, job, exc, now))
+                out.append(_write_attempt(receipts, job, detail, now))
                 continue
-            receipt = {"job_id": job["job_id"], "status": "failed",
+            receipt = {"job_id": job["job_id"],
+                       "status": "cancelled" if payload.get("job_status") == "cancelled" else "failed",
                        "job_digest": digest,
                        "project": f'{job["kind"]}:{job["name"]}',
-                       "error": str(exc)[:500]}
+                       "error": str(detail)[:500]}
         _, created = write_receipt(receipts, receipt)
         _attempt_path(receipts, job["job_id"]).unlink(missing_ok=True)
         if created:

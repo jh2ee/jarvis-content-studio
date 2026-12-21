@@ -93,7 +93,14 @@ applying, the runner recovers the applied revision from Studio's job
 ledger (`GET /api/tools/job-result?job_id=...`, recorded prepared →
 applied around the manuscript save) instead of editing twice. Only
 permanent failures (bad edit, revision conflict, other 4xx) write a
-terminal `failed` receipt.
+terminal `failed` receipt. A 409 carrying `pending_job_id` (an earlier
+job for the project is still prepared/unsettled) is retryable and backs
+off instead of terminally failing; only a plain revision-conflict 409
+is terminal. If a prepared job's runner never returns, manual saving
+stays blocked until the owner cancels that job in the editor UI —
+cancellation is accepted only while the manuscript confirms the job
+never applied, and the cancelled `job_id` is tombstoned so a later
+resend is rejected (`cancelled` receipt), never applied.
 
 The inbox is a local directory only. How an approved job file reaches
 that inbox from Slack/cloud (the delivery path and who may write it)

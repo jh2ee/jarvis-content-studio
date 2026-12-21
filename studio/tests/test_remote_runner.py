@@ -198,6 +198,89 @@ class TransientRetryTest(unittest.TestCase):
             self.inbox, self.receipts, {"reel:demo"}, client, now=2000.0), [])
         self.assertEqual(client.calls, 1)
 
+    def _http_error(self, code, payload):
+        import io
+        from urllib.error import HTTPError
+        body = json.dumps(payload).encode("utf-8")
+        return HTTPError("http://127.0.0.1", code, "conflict", None,
+                         io.BytesIO(body))
+
+    def test_pending_job_409_retries_instead_of_terminal_failure(self):
+        # dot PR #11 follow-up: a 409 with pending_job_id (earlier job
+        # still prepared) must not terminally fail this job; a plain
+        # revision-conflict 409 (previous test) still does.
+        class PendingThenOkClient:
+            def __init__(self, outer):
+                self.calls = 0
+                self.outer = outer
+
+            def edit_project(self, kind, name, revision, edits, job_id=None, job_digest=None):
+                self.calls += 1
+                if self.calls == 1:
+                    raise self.outer._http_error(409, {
+                        "error": "먼저 접수된 작업이 아직 확정되지 않았습니다.",
+                        "job_status": "prepared", "error_code": "pending_job",
+                        "retryable": True, "pending_job_id": "job-0"})
+                return {"revision": "b" * 64}
+
+            def job_result(self, job_id):
+                return {"job_id": job_id, "job_status": "unknown"}
+
+        client = PendingThenOkClient(self)
+        out = remote_runner.run_once(self.inbox, self.receipts, {"reel:demo"}, client, now=1000.0)
+        self.assertEqual(out[0]["status"], "retrying")
+        self.assertIn("pending_job_id=job-0", out[0]["last_error"])
+        self.assertFalse((self.receipts / "job-1.json").exists())
+        out = remote_runner.run_once(self.inbox, self.receipts, {"reel:demo"}, client, now=2000.0)
+        self.assertEqual(out[0]["status"], "applied")
+        self.assertEqual(client.calls, 2)
+
+    def test_revision_conflict_409_body_is_terminal(self):
+        class ConflictClient:
+            def __init__(self, outer):
+                self.calls = 0
+                self.outer = outer
+
+            def edit_project(self, kind, name, revision, edits, job_id=None, job_digest=None):
+                self.calls += 1
+                raise self.outer._http_error(409, {
+                    "error": "다른 편집이 먼저 저장됐습니다.",
+                    "error_code": "revision_conflict", "retryable": False})
+
+        client = ConflictClient(self)
+        out = remote_runner.run_once(self.inbox, self.receipts, {"reel:demo"}, client, now=1000.0)
+        self.assertEqual(out[0]["status"], "failed")
+        self.assertIn("다른 편집", out[0]["error"])
+        self.assertEqual(remote_runner.run_once(
+            self.inbox, self.receipts, {"reel:demo"}, client, now=2000.0), [])
+        self.assertEqual(client.calls, 1)
+
+    def test_cancelled_job_is_never_applied_on_resend(self):
+        # Owner cancelled the job in the UI while it was confirmed
+        # unapplied; the runner learns it from the ledger and must not
+        # apply the resend.
+        self.receipts.mkdir()
+        (self.receipts / "job-1.attempt.json").write_text(json.dumps({
+            "job_id": "job-1", "status": "retrying", "attempts": 1,
+            "next_retry_at": 0}))
+        class CancelledClient:
+            def __init__(self):
+                self.calls = 0
+
+            def edit_project(self, kind, name, revision, edits, job_id=None, job_digest=None):
+                self.calls += 1
+                return {"revision": "b" * 64}
+
+            def job_result(self, job_id):
+                return {"job_id": job_id, "job_status": "cancelled"}
+
+        client = CancelledClient()
+        out = remote_runner.run_once(self.inbox, self.receipts, {"reel:demo"}, client, now=1000.0)
+        self.assertEqual(out[0]["status"], "cancelled")
+        self.assertEqual(client.calls, 0)
+        self.assertEqual(remote_runner.run_once(
+            self.inbox, self.receipts, {"reel:demo"}, client, now=2000.0), [])
+
 
 class JobLedgerTest(unittest.TestCase):
     """Server ledger: crash between save and finalize stays decidable."""
@@ -313,6 +396,71 @@ class JobLedgerTest(unittest.TestCase):
             self.path, self.expected, self.update, "job-1", "e" * 64, "reel:demo")
         self.assertEqual(code, 409)
         self.assertEqual(self.updates, 1)
+
+    def seed_prepared(self):
+        applied_text = '{"scenes": [{"caption": "새 자막"}]}'
+        Path(self.server.JOB_LEDGER).write_text(json.dumps({"job-1": {
+            "job_id": "job-1", "job_digest": "d" * 64, "project": "reel:demo",
+            "expected_revision": self.expected,
+            "applied_revision": self.agent_edit.revision(applied_text),
+            "state": "prepared"}}))
+        return applied_text
+
+    def test_cancel_unapplied_prepared_unblocks_save_and_tombstones(self):
+        # dot PR #11 follow-up: runner never returns for a prepared but
+        # unsaved job; cancelling it (confirmed unapplied) unblocks
+        # manual saving, and a later resend must not apply it.
+        self.seed_prepared()
+        code, payload = self.editor_save(self.expected, '{"scenes": []}')
+        self.assertEqual((code, payload["pending_job_id"]), (409, "job-1"))
+        self.assertTrue(payload["retryable"])
+        self.assertEqual(payload["error_code"], "pending_job")
+        code, payload = self.server.cancel_prepared_job("job-1", self.path)
+        self.assertEqual((code, payload["job_status"]), (200, "cancelled"))
+        # Manual save works again.
+        code, payload = self.editor_save(
+            self.expected, '{"scenes": [{"caption": "수동 저장"}]}')
+        self.assertEqual(code, 200)
+        # Resending the cancelled job is rejected, never applied.
+        code, payload = self.apply()
+        self.assertEqual((code, payload["job_status"]), (409, "cancelled"))
+        self.assertFalse(payload["retryable"])
+        self.assertEqual(self.updates, 0)
+        self.assertIn("수동 저장", Path(self.path).read_text())
+        ledger = json.loads(Path(self.server.JOB_LEDGER).read_text())
+        self.assertEqual(ledger["job-1"]["state"], "cancelled")
+        # Cancelling again is idempotent.
+        code, payload = self.server.cancel_prepared_job("job-1", self.path)
+        self.assertEqual((code, payload["job_status"]), (200, "cancelled"))
+
+    def test_cancel_refused_when_job_actually_applied(self):
+        code, payload = self.apply()
+        applied_revision = payload["revision"]
+        ledger = json.loads(Path(self.server.JOB_LEDGER).read_text())
+        ledger["job-1"]["state"] = "prepared"  # crash before finalize
+        Path(self.server.JOB_LEDGER).write_text(json.dumps(ledger))
+        code, payload = self.server.cancel_prepared_job("job-1", self.path)
+        self.assertEqual((code, payload["job_status"]), (409, "applied"))
+        ledger = json.loads(Path(self.server.JOB_LEDGER).read_text())
+        self.assertEqual(ledger["job-1"]["state"], "applied")
+        code, payload = self.apply()  # receipt still recoverable
+        self.assertEqual((code, payload["revision"]), (200, applied_revision))
+        self.assertEqual(self.updates, 1)
+
+    def test_cancel_refused_when_unapplied_cannot_be_confirmed(self):
+        self.seed_prepared()
+        Path(self.path).write_text('{"scenes": [{"caption": "다른 버전"}]}')
+        code, payload = self.server.cancel_prepared_job("job-1", self.path)
+        self.assertEqual((code, payload["job_status"]), (409, "prepared"))
+        ledger = json.loads(Path(self.server.JOB_LEDGER).read_text())
+        self.assertEqual(ledger["job-1"]["state"], "prepared")
+
+    def test_revision_conflict_409_is_not_retryable(self):
+        code, payload = self.editor_save("f" * 64, '{"scenes": []}')
+        self.assertEqual(code, 409)
+        self.assertEqual(payload["error_code"], "revision_conflict")
+        self.assertFalse(payload["retryable"])
+        self.assertNotIn("pending_job_id", payload)
 
 
 class SetupScriptOrderTest(unittest.TestCase):
