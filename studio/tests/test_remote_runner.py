@@ -104,11 +104,16 @@ class DoctorTest(unittest.TestCase):
         self.assertIn("command -v ffmpeg ffprobe", joined)
         self.assertIn("Conda", joined)
         self.assertIn("codex login status", joined)
+        # Status first; only log in when not logged in.
+        self.assertLess(joined.index("codex login status"),
+                        joined.index("`codex login`을"))
 
     def test_hints_codex_login_only_and_all_ok(self):
         hints = doctor.tool_hints(self._checks(logged_in=False))
         self.assertEqual(len(hints), 1)
         self.assertIn("codex login", hints[0])
+        self.assertLess(hints[0].index("codex login status"),
+                        hints[0].index("`codex login`을"))
         self.assertEqual(doctor.tool_hints(self._checks()), [])
 
     def test_setup_script_selects_pinned_node(self):

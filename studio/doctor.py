@@ -57,11 +57,14 @@ FFMPEG_HINT = (
 CODEX_INSTALL_HINT = (
     "Codex CLI가 없습니다. `scripts/setup.sh`는 설치하지 않으므로 별도 "
     "단계로 설치하세요(예: `npm install -g @openai/codex`). 설치 후 "
-    "`codex login`으로 로그인하고 `codex login status`로 확인하세요. "
+    "먼저 `codex login status`로 로그인 상태를 확인하고, 미로그인일 "
+    "때만 `codex login`을 실행하세요. "
     "로컬 에이전트 호출을 쓰지 않으면 이 단계는 건너뛰어도 됩니다.")
 CODEX_LOGIN_HINT = (
-    "Codex CLI는 있지만 로그인돼 있지 않습니다. `codex login`을 실행한 뒤 "
-    "`codex login status`로 확인하세요.")
+    "Codex CLI는 있지만 로그인돼 있지 않습니다. 먼저 "
+    "`codex login status`로 상태를 확인하고, 미로그인이면 "
+    "`codex login`을 실행한 뒤 다시 `codex login status`로 "
+    "확인하세요.")
 
 
 def tool_hints(checks):

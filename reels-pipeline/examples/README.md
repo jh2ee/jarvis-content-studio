@@ -14,9 +14,10 @@ bash scripts/setup.sh --render
 
 Verified 2026-12-20 from a clean source copy (existing node_modules reused;
 a from-scratch dependency install is not yet verified): gate PASS (3 scenes, 10.0s),
-render produced a 10.0s MP4. Fonts under `public/fonts/` are not committed;
-without them the renderer falls back to system fonts (404s in the log are
-expected). Drop Pretendard / JetBrains Mono files there for the intended look.
+render produced a 10.0s MP4. The renderer fonts are committed under
+`public/fonts/` (Pretendard 1.309 and JetBrains Mono 2.211, both SIL
+OFL 1.1; provenance and checksums in `public/fonts/README.md`), so a
+fresh clone renders with the intended typefaces and no font 404s.
 
 ## Your own manuscript
 
