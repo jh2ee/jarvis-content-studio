@@ -21,6 +21,12 @@ Safety contract (agreed in #jarvis-hq, 2026-12-20):
   failure. A plain revision-conflict 409 stays terminal. A job the
   owner cancelled in the UI while it was confirmed unapplied comes
   back as ``cancelled`` and is never applied on resend.
+- Phase 1 delivery: jobs may arrive as signed approval envelopes
+  (studio/job_envelope.py) over an untrusted channel such as a Slack
+  thread. The channel text is never authority; the runner verifies
+  the HMAC signature, the approval binding (requester, project,
+  edits digest, base revision, job_id), and expiry before applying.
+  With require_envelope, unsigned plain jobs are rejected outright.
 - Transient failures (Studio down, timeout, HTTP 5xx) never write a
   terminal receipt: an attempt record with backoff is kept and the job
   is retried after Studio recovers. A lost response is ambiguous, so
@@ -203,7 +209,8 @@ def _recover_applied(client, job):
     return None
 
 
-def run_once(inbox, receipts, allowlist, client, now=None):
+def run_once(inbox, receipts, allowlist, client, now=None, key=None,
+             require_envelope=False):
     """Apply every new job in inbox once. Return receipts/attempt records."""
     inbox, receipts = Path(inbox), Path(receipts)
     now = time.time() if now is None else now
@@ -213,15 +220,33 @@ def run_once(inbox, receipts, allowlist, client, now=None):
     for path in sorted(inbox.glob("*.json")):
         if path.name.endswith(".attempt.json"):
             continue
+        approval = None
         try:
             raw = path.read_bytes()
             if len(raw) > MAX_JOB_BYTES:
                 raise ValueError("작업 파일은 64KiB 이하여야 합니다.")
-            job = validate_job(json.loads(raw), allowlist)
+            parsed = json.loads(raw)
+            from studio.job_envelope import is_envelope, verify_envelope
+            if is_envelope(parsed):
+                if key is None:
+                    raise ValueError("서명된 봉투인데 검증 키가 없습니다(--key-file).")
+                job = verify_envelope(parsed, key, now=now)
+                approval = parsed["approval"]
+            elif require_envelope:
+                raise ValueError("서명 없는 작업은 거부됩니다. 승인 봉투가 필요합니다.")
+            job = validate_job(job if approval is not None else parsed,
+                               allowlist)
         except (OSError, ValueError) as exc:
             # Unparseable/unsafe jobs get a rejected receipt keyed by file
             # stem when possible, so they are not retried forever.
             stem = path.stem if JOB_ID.fullmatch(path.stem) else "invalid-" + hashlib.sha256(path.name.encode()).hexdigest()[:16]
+            try:
+                inner = json.loads(path.read_bytes())
+                cand = (inner.get("job") or inner).get("job_id")
+                if isinstance(cand, str) and JOB_ID.fullmatch(cand):
+                    stem = cand
+            except Exception:
+                pass
             receipt = {"job_id": stem, "status": "rejected", "error": str(exc)}
             _, created = write_receipt(receipts, receipt)
             if created:
@@ -302,6 +327,10 @@ def run_once(inbox, receipts, allowlist, client, now=None):
                        "job_digest": digest,
                        "project": f'{job["kind"]}:{job["name"]}',
                        "error": str(detail)[:500]}
+        if approval is not None:
+            receipt = {**receipt, "approval": {
+                k: approval.get(k) for k in
+                ("requester", "approver", "expires_at")}}
         _, created = write_receipt(receipts, receipt)
         _attempt_path(receipts, job["job_id"]).unlink(missing_ok=True)
         if created:
@@ -316,6 +345,10 @@ def main(argv=None):
     parser.add_argument("--allow", action="append", required=True,
                         help="allowed project as reel:<name> or card:<name> (repeatable)")
     parser.add_argument("--port", type=int, default=8770)
+    parser.add_argument("--key-file",
+                        help="envelope HMAC key file (outside the repo)")
+    parser.add_argument("--require-envelope", action="store_true",
+                        help="reject unsigned plain jobs")
     parser.add_argument("--interval", type=float, default=0,
                         help="poll seconds; 0 runs once and exits")
     args = parser.parse_args(argv)
@@ -327,8 +360,14 @@ def main(argv=None):
         allowlist.add(item)
     from studio.studioctl import StudioClient
     client = StudioClient(args.port)
+    key = None
+    if args.key_file or args.require_envelope:
+        from studio.job_envelope import load_key
+        key = load_key(args.key_file)
     while True:
-        for receipt in run_once(args.inbox, args.receipts, allowlist, client):
+        for receipt in run_once(args.inbox, args.receipts, allowlist, client,
+                                key=key,
+                                require_envelope=args.require_envelope):
             print(json.dumps(receipt, ensure_ascii=False), flush=True)
         if not args.interval:
             return 0
