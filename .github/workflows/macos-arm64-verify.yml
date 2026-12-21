@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: bc7f9f27abe07fdbf9a54f1e19cf09d3a064f9da
+          ref: 3cfb8a576cf808f7c5397983fcc47a168422a59b
           fetch-depth: 0
           persist-credentials: false
 
@@ -27,7 +27,7 @@ jobs:
           uname -m
           sw_vers
           git rev-parse HEAD
-          test "$(git rev-parse HEAD)" = "bc7f9f27abe07fdbf9a54f1e19cf09d3a064f9da"
+          test "$(git rev-parse HEAD)" = "3cfb8a576cf808f7c5397983fcc47a168422a59b"
           test "$(uname -m)" = "arm64"
 
       - uses: actions/setup-node@v4
@@ -67,6 +67,21 @@ jobs:
           set -euxo pipefail
           conda run --no-capture-output --prefix ./.conda python -m unittest discover -s studio/tests -v 2>&1 | tee "$RUNNER_TEMP/studio-tests.log"
 
+
+      - name: Compare fonts to pinned public upstream originals
+        shell: bash
+        run: |
+          set -euxo pipefail
+          d=reels-pipeline/public/fonts
+          src=https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/packages/pretendard/dist/public/static
+          for name in Pretendard-Black.otf Pretendard-ExtraBold.otf Pretendard-Bold.otf; do
+            curl --fail --silent --show-error --location --retry 2 "$src/$name" -o "$RUNNER_TEMP/$name"
+            cmp "$RUNNER_TEMP/$name" "$d/$name"
+          done
+          name=JetBrainsMono-Bold.ttf
+          curl --fail --silent --show-error --location --retry 2 https://raw.githubusercontent.com/JetBrains/JetBrainsMono/bb91b14fbbf0c5295165d993983571b9e70eaca8/fonts/ttf/JetBrainsMono-Bold.ttf -o "$RUNNER_TEMP/$name"
+          cmp "$RUNNER_TEMP/$name" "$d/$name"
+          shasum -a 256 "$d"/*.otf "$d"/*.ttf
 
       - name: Render unchanged candidate and extract Korean caption
         shell: bash
