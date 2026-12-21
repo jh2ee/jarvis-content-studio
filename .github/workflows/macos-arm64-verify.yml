@@ -52,22 +52,26 @@ jobs:
           conda --version
 
       - name: Fresh setup (setup.sh without --render)
-        shell: bash -el {0}
+        shell: bash
         run: |
           set -euxo pipefail
+          command -v node
+          node -v
+          command -v conda
+          conda --version
           bash scripts/setup.sh
           conda run --no-capture-output --prefix ./.conda python -m pip install --only-binary=:all: -r studio/requirements-mcp.txt
           conda run --no-capture-output --prefix ./.conda python -V
           conda run --no-capture-output --prefix ./.conda python -c "import platform; print(platform.machine())"
 
       - name: Unit tests
-        shell: bash -el {0}
+        shell: bash
         run: |
           set -euxo pipefail
           conda run --no-capture-output --prefix ./.conda python -m unittest discover -s studio/tests -v 2>&1 | tail -20
 
       - name: Studio dummy reel E2E (create, CLI Korean edit, MCP read/validate, reopen, MP4 export)
-        shell: bash -el {0}
+        shell: bash
         run: |
           set -euxo pipefail
           PY="conda run --no-capture-output --prefix ./.conda python"
