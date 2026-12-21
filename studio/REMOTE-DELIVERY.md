@@ -20,6 +20,13 @@
 - 승인자 CLI 인자만으로 승인 처리하지 않는다. 발행(mint)은 lee 승인
   결정 기록 파일(`--approval-record`, job ID·프로젝트·기준 revision·
   edits digest·승인 출처 바인딩)을 요구한다.
+- **승인 기록의 출처 전제:** 이 모듈은 봉투 검증용 부품이며, 누가
+  승인했는지를 스스로 증명하지 않는다. 전제는 "신뢰된 발행자가 lee의
+  실제 승인 결정을 이미 확인한 기록"만 받는 것이다. 그래서 임의
+  경로의 JSON은 거부하고, 체크아웃 밖 0700 디렉터리인 신뢰된 승인
+  저장소(`--approval-store` / `STUDIO_APPROVAL_STORE`) 안의 0600
+  기록 파일만 받는다. 실제 전달을 켜기 전에도 승인 기록은 이
+  저장소·발행 경로에서만 받아야 한다.
 - Mac은 인바운드 포트를 열지 않는다. 렌더·게시·셸·임의 경로는
   작업 스키마에서 계속 제외된다.
 
@@ -32,12 +39,18 @@
 - 만료된 봉투는 절대 적용되지 않는다. 다만 서명이 유효하면
   조회 전용으로 Studio 원장(job ledger)을 확인해, 만료 전에 이미
   적용된 작업이면 정식 영수증만 복구한다.
+- 만료와 원장 장애를 구분한다. 원장이 "적용 이력 없음"을 확인한
+  경우에만 만료 거부로 기록하고, 원장 조회가 일시 실패하거나 조회
+  수단이 없으면 거부로 기록하지 않고 조회 재시도(attempt)로 남긴다.
+- 만료 여부는 스캔 시작 한 번이 아니라 편집 호출 직전에 다시
+  확인한다. 스캔 중 만료된 봉투도 적용되지 않는다.
 
 ## 흐름 (검증 단계)
 
 1. 요청자가 job JSON을 만든다: `{job_id, kind, name, revision, edits}`.
-2. lee 승인 후 승인 결정 기록 파일을 만들고 봉투를 발행한다:
-   `python3 -m studio.job_envelope mint --job job.json --approval-record approval.json --key-file <키 파일>`
+2. lee 승인 후 신뢰된 발행자가 승인 결정 기록을 승인 저장소에 넣고
+   봉투를 발행한다:
+   `python3 -m studio.job_envelope mint --job job.json --approval-record <저장소>/approval.json --approval-store <저장소> --key-file <키 파일>`
 3. 러너 실행:
    `python3 -m studio.remote_runner --inbox <inbox> --receipts <receipts> --allow reel:<name> --key-file <키 파일> --require-envelope --interval 10`
 4. 러너가 서명·만료·바인딩·허용 목록·기준 revision을 검증한 뒤에만
@@ -58,9 +71,15 @@
 
 - [x] 거부 후 정상 봉투: 거부 기록과 분리돼 같은 job ID 적용 가능
 - [x] 만료 후 적용 금지, 이미 적용된 경우 조회 전용 영수증 복구
+- [x] 만료 후 원장 조회 실패는 거부 아닌 조회 재시도, 이력 없음
+  확인 시에만 만료 거부
+- [x] 편집 호출 직전 만료 재확인 (스캔 중 만료도 적용 금지)
+- [x] 승인 기록은 신뢰된 승인 저장소(0700·체크아웃 밖) 안 0600
+  파일만 허용, 임의 JSON 거부
+- [x] 오래된 revision 봉투: 409 종료 실패, 프로젝트 무변경 (더미
+  클라이언트 기준; Mac 실증은 후속)
 - [x] 서명 없는 job·edits 위조 봉투: 거부, 프로젝트 무변경
 - [x] 같은 봉투 재전송: 재적용 없음(영수증 멱등)
-- [ ] 오래된 revision 봉투: 409 종료 실패, 프로젝트 무변경 (Mac 실증)
 - [ ] 인증된 전달 → Mac 적용 → 영수증 회신 → revision 일치 (후속)
 
 단위 테스트: `studio/tests/test_job_envelope.py`.

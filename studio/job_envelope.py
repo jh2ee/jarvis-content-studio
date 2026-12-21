@@ -143,16 +143,54 @@ def verify_envelope(envelope, key, now=None):
     return authenticate_envelope(envelope, key, now=now)
 
 
-def load_approval_record(path, job):
-    """Load a separate approval record; CLI name args are not approval.
+def _trusted_approval_store(approval_store=None):
+    """Resolve the trusted approval store, enforcing its boundaries.
 
-    The record is created by the approval flow (lee's explicit approval
-    in chat/Slack) before minting, and must bind the same job_id,
-    project, base revision, and edits digest. Minting refuses a bare
-    --approver string: whoever holds the key must still present the
-    record of an actual approval decision.
+    Provenance premise (dot review, PR #14): this module is an envelope
+    verification component. It does not itself prove who approved; it
+    only accepts records that a trusted issuer — who already verified
+    lee's actual approval decision — placed in the trusted approval
+    store. Before real delivery is enabled, approval records must come
+    solely from this store / issuance path, never from an arbitrary
+    JSON file a caller points at. The store therefore must be a 0700
+    directory outside the checkout, mirroring the key file rules.
     """
-    record = json.loads(Path(path).read_text())
+    raw = approval_store or os.environ.get("STUDIO_APPROVAL_STORE")
+    if not raw:
+        raise ValueError(
+            "신뢰된 승인 저장소가 필요합니다: --approval-store 또는 "
+            "STUDIO_APPROVAL_STORE (임의 JSON은 승인 기록으로 받지 않습니다)")
+    store = Path(raw).expanduser().resolve()
+    repo_root = Path(__file__).resolve().parents[1]
+    if store == repo_root or repo_root in store.parents:
+        raise ValueError("승인 저장소는 저장소 체크아웃 밖에 있어야 합니다.")
+    if not store.is_dir():
+        raise ValueError("승인 저장소 디렉터리가 없습니다.")
+    if store.stat().st_mode & 0o077:
+        raise ValueError("승인 저장소 권한은 0700이어야 합니다(group/other 접근 금지).")
+    return store
+
+
+def load_approval_record(path, job, approval_store=None):
+    """Load an approval record from the trusted approval store only.
+
+    CLI name args are not approval, and neither is an arbitrary JSON
+    file: the record must live inside the trusted approval store
+    (0700, outside the checkout) as a 0600 file, placed there by the
+    trusted issuer after verifying lee's approval decision. It must
+    bind the same job_id, project, base revision, and edits digest.
+    """
+    store = _trusted_approval_store(approval_store)
+    record_path = Path(path).expanduser().resolve()
+    if store not in record_path.parents:
+        raise ValueError("승인 기록은 신뢰된 승인 저장소 안에 있어야 합니다.")
+    try:
+        mode = record_path.stat().st_mode
+    except OSError as exc:
+        raise ValueError(f"승인 기록을 읽을 수 없습니다: {exc}") from exc
+    if mode & 0o077:
+        raise ValueError("승인 기록 파일 권한은 0600이어야 합니다(group/other 접근 금지).")
+    record = json.loads(record_path.read_text())
     if not isinstance(record, dict):
         raise ValueError("승인 기록은 JSON 객체여야 합니다.")
     expected = {
@@ -181,7 +219,10 @@ def main(argv=None):
     mint = sub.add_parser("mint", help="job JSON을 서명된 승인 봉투로 감싸기")
     mint.add_argument("--job", required=True, help="job JSON 파일 경로")
     mint.add_argument("--approval-record", required=True,
-                      help="lee 승인 결정 기록 JSON (CLI 이름 인자만으로는 승인 처리 금지)")
+                      help="신뢰된 승인 저장소 안의 lee 승인 결정 기록 JSON")
+    mint.add_argument("--approval-store",
+                      help="신뢰된 승인 저장소 디렉터리 (0700, 체크아웃 밖; "
+                           "기본 STUDIO_APPROVAL_STORE)")
     mint.add_argument("--ttl-hours", type=float, default=24)
     mint.add_argument("--key-file")
     verify = sub.add_parser("verify", help="봉투 검증만 수행")
@@ -194,7 +235,8 @@ def main(argv=None):
         job = json.loads(Path(args.job).read_text())
         # Minting validates shape but not the Mac-side allowlist.
         validate_job(job, {f'{job.get("kind")}:{job.get("name")}'})
-        record = load_approval_record(args.approval_record, job)
+        record = load_approval_record(args.approval_record, job,
+                                      approval_store=args.approval_store)
         envelope = mint_envelope(job, record["requester"],
                                  record["approver"], key,
                                  ttl_seconds=args.ttl_hours * 3600)

@@ -93,9 +93,14 @@ class RunnerEnvelopeTest(unittest.TestCase):
         tampered = copy.deepcopy(envelope())
         tampered["job"]["edits"] = [{"index": 0, "caption": "몰래"}]
         cases.append(tampered)
+
+        class EmptyLedgerClient(FakeClient):
+            def job_result(self, job_id):
+                return {"job_status": "unknown"}
+
         for payload in cases:
             self.drop(payload)
-            client = FakeClient()
+            client = EmptyLedgerClient()
             # Expired case is evaluated after its ttl.
             out = remote_runner.run_once(
                 self.inbox, self.receipts, {"reel:demo"}, client,
@@ -160,15 +165,97 @@ class DotReviewFixTest(unittest.TestCase):
         self.assertTrue(out[0]["recovered"])
         self.assertEqual(client.calls, [])  # never re-applied
 
-    def test_expired_without_ledger_rejected_no_apply(self):
+    def test_expired_without_ledger_retries_query_not_rejected(self):
+        # No ledger query means applied-or-not is unconfirmed: retry
+        # the query, do not record an expiry rejection (dot, PR #14).
         self.drop(envelope(ttl_seconds=1))
         client = FakeClient()
+        out = remote_runner.run_once(self.inbox, self.receipts, {"reel:demo"},
+                                     client, now=NOW + 10, key=KEY,
+                                     require_envelope=True)
+        self.assertEqual(out[0]["status"], "retrying")
+        self.assertEqual(client.calls, [])
+        self.assertFalse((self.receipts / "job-1.json").exists())
+        self.assertFalse((self.receipts / "rejected" / "job-1.json").exists())
+
+    def test_expired_confirmed_empty_ledger_rejected_no_apply(self):
+        class EmptyLedgerClient(FakeClient):
+            def job_result(self, job_id):
+                return {"job_status": "unknown"}
+        self.drop(envelope(ttl_seconds=1))
+        client = EmptyLedgerClient()
         out = remote_runner.run_once(self.inbox, self.receipts, {"reel:demo"},
                                      client, now=NOW + 10, key=KEY,
                                      require_envelope=True)
         self.assertEqual(out[0]["status"], "rejected")
         self.assertEqual(client.calls, [])
         self.assertFalse((self.receipts / "job-1.json").exists())
+
+    def test_expired_ledger_transient_failure_retries_then_recovers(self):
+        from urllib.error import URLError
+
+        class FlakyLedgerClient(FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.queries = 0
+
+            def job_result(self, job_id):
+                self.queries += 1
+                if self.queries == 1:
+                    raise URLError("connection refused")
+                return {"job_status": "applied",
+                        "applied_revision": "b" * 64,
+                        "job_digest": remote_runner.job_digest(job())}
+        self.drop(envelope(ttl_seconds=1))
+        client = FlakyLedgerClient()
+        out = remote_runner.run_once(self.inbox, self.receipts, {"reel:demo"},
+                                     client, now=NOW + 10, key=KEY,
+                                     require_envelope=True)
+        self.assertEqual(out[0]["status"], "retrying")
+        self.assertFalse((self.receipts / "rejected" / "job-1.json").exists())
+        # After backoff the query is retried and the receipt recovered.
+        out = remote_runner.run_once(self.inbox, self.receipts, {"reel:demo"},
+                                     client, now=NOW + 1000, key=KEY,
+                                     require_envelope=True)
+        self.assertEqual(out[0]["status"], "applied")
+        self.assertTrue(out[0]["recovered"])
+        self.assertEqual(client.calls, [])
+
+    def test_expiry_rechecked_immediately_before_edit(self):
+        # Valid at scan start, expired by the edit call: never applied.
+        class EmptyLedgerClient(FakeClient):
+            def job_result(self, job_id):
+                return {"job_status": "unknown"}
+        self.drop(envelope(ttl_seconds=60))
+        client = EmptyLedgerClient()
+        out = remote_runner.run_once(
+            self.inbox, self.receipts, {"reel:demo"}, client, now=NOW,
+            key=KEY, require_envelope=True, clock=lambda: NOW + 61)
+        self.assertEqual(out[0]["status"], "rejected")
+        self.assertEqual(client.calls, [])
+
+    def test_stale_revision_envelope_fails_project_unchanged(self):
+        import io
+        from urllib.error import HTTPError
+
+        class StaleClient(FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.project_revision = "c" * 64  # newer than envelope base
+
+            def edit_project(self, kind, name, revision, edits):
+                self.calls.append((kind, name, revision, edits))
+                body = json.dumps(
+                    {"error": "revision conflict"}).encode()
+                raise HTTPError("http://127.0.0.1", 409, "conflict", {},
+                                io.BytesIO(body))
+        self.drop(envelope())
+        client = StaleClient()
+        out = remote_runner.run_once(self.inbox, self.receipts, {"reel:demo"},
+                                     client, now=NOW, key=KEY,
+                                     require_envelope=True)
+        self.assertEqual(out[0]["status"], "failed")
+        self.assertEqual(client.project_revision, "c" * 64)
 
     def test_load_key_enforces_0600_and_outside_repo(self):
         import os
@@ -189,19 +276,62 @@ class DotReviewFixTest(unittest.TestCase):
             inside.unlink()
 
     def test_approval_record_must_bind_job(self):
+        import os
         record = {"requester": "muse", "approver": "lee",
                   "job_id": "job-1", "project": "reel:demo",
                   "base_revision": REV,
                   "edits_digest": job_envelope.edits_digest(job()["edits"]),
                   "approved_at": NOW, "source": "chat approval"}
-        path = Path(self.tmp.name) / "approval.json"
+        store = Path(self.tmp.name) / "approvals"
+        store.mkdir()
+        os.chmod(store, 0o700)
+        path = store / "approval.json"
         path.write_text(json.dumps(record))
-        self.assertEqual(job_envelope.load_approval_record(path, job()),
-                         record)
+        os.chmod(path, 0o600)
+        self.assertEqual(
+            job_envelope.load_approval_record(path, job(),
+                                              approval_store=str(store)),
+            record)
         record["approver"] = ""
         path.write_text(json.dumps(record))
+        os.chmod(path, 0o600)
         with self.assertRaises(ValueError):
-            job_envelope.load_approval_record(path, job())
+            job_envelope.load_approval_record(path, job(),
+                                              approval_store=str(store))
+
+    def test_approval_record_outside_trusted_store_refused(self):
+        # Provenance: an arbitrary JSON file is not an approval record,
+        # however well it binds the job (dot review, PR #14).
+        import os
+        record = {"requester": "muse", "approver": "lee",
+                  "job_id": "job-1", "project": "reel:demo",
+                  "base_revision": REV,
+                  "edits_digest": job_envelope.edits_digest(job()["edits"]),
+                  "approved_at": NOW, "source": "chat approval"}
+        store = Path(self.tmp.name) / "approvals"
+        store.mkdir()
+        os.chmod(store, 0o700)
+        outside = Path(self.tmp.name) / "approval.json"
+        outside.write_text(json.dumps(record))
+        os.chmod(outside, 0o600)
+        with self.assertRaises(ValueError):
+            job_envelope.load_approval_record(outside, job(),
+                                              approval_store=str(store))
+        # No store configured at all: refuse rather than trust the file.
+        with self.assertRaises(ValueError):
+            job_envelope.load_approval_record(outside, job())
+        # World-readable store or record: refuse.
+        inside = store / "approval.json"
+        inside.write_text(json.dumps(record))
+        os.chmod(inside, 0o644)
+        with self.assertRaises(ValueError):
+            job_envelope.load_approval_record(inside, job(),
+                                              approval_store=str(store))
+        os.chmod(inside, 0o600)
+        os.chmod(store, 0o755)
+        with self.assertRaises(ValueError):
+            job_envelope.load_approval_record(inside, job(),
+                                              approval_store=str(store))
 
 
 if __name__ == "__main__":
