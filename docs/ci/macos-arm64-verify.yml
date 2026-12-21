@@ -1,0 +1,159 @@
+name: macos-arm64-verify
+
+# Apple Silicon (macos-15 arm64) execution evidence for the PR #10 stack
+# (687987d) using dummy data only. No secrets, no personal media,
+# no merge, no publishing. This branch adds only this workflow on top
+# of 687987d; the ancestor check below proves the tested stack.
+on:
+  push:
+    branches: [ci/macos15-arm64-verify]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Runner and stack evidence
+        run: |
+          set -euxo pipefail
+          uname -a
+          uname -m
+          sw_vers
+          git rev-parse HEAD
+          git merge-base --is-ancestor 687987d6c3a9f1a9841d74d5051ab4a23d41a4e7 HEAD
+          echo "tested stack ancestor: 687987d6c3a9f1a9841d74d5051ab4a23d41a4e7 (PR #10 head)"
+          test "$(uname -m)" = "arm64"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          auto-activate-base: true
+
+      - name: Install FFmpeg
+        run: |
+          set -euxo pipefail
+          brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
+          ffmpeg -version | head -1
+          ffprobe -version | head -1
+          node -v
+          conda --version
+
+      - name: Fresh setup (setup.sh without --render)
+        shell: bash -el {0}
+        run: |
+          set -euxo pipefail
+          bash scripts/setup.sh
+          conda run --no-capture-output --prefix ./.conda python -m pip install --only-binary=:all: -r studio/requirements-mcp.txt
+          conda run --no-capture-output --prefix ./.conda python -V
+          conda run --no-capture-output --prefix ./.conda python -c "import platform; print(platform.machine())"
+
+      - name: Unit tests
+        shell: bash -el {0}
+        run: |
+          set -euxo pipefail
+          conda run --no-capture-output --prefix ./.conda python -m unittest discover -s studio/tests -t . -v 2>&1 | tail -20
+
+      - name: Studio dummy reel E2E (create, CLI Korean edit, MCP read/validate, reopen, MP4 export)
+        shell: bash -el {0}
+        run: |
+          set -euxo pipefail
+          PY="conda run --no-capture-output --prefix ./.conda python"
+          $PY studio/server.py --port 8770 > /tmp/studio.log 2>&1 &
+          echo $! > /tmp/studio.pid
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8770/ >/dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:8770/editor >/dev/null && echo "editor page reachable"
+
+          # Create dummy reel in Studio from the public demo manuscript
+          $PY -m studio.studioctl create reel ci-dummy reels-pipeline/examples/demo.json | tee /tmp/create.json
+          $PY -m studio.studioctl read reel ci-dummy > /tmp/read1.json
+          REV=$($PY -c "import json;print(json.load(open('/tmp/read1.json'))['revision'])")
+          echo "revision before edit: $REV"
+
+          # Edit Korean caption via CLI (structural/field edit path of PR #10)
+          printf '%s' '[{"index":0,"caption":"애플 실리콘에서 수정한 한글 자막입니다"}]' > /tmp/edits.json
+          $PY -m studio.studioctl edit reel ci-dummy "$REV" /tmp/edits.json | tee /tmp/edit.json
+
+          # Reopen and verify the edited caption persisted
+          $PY -m studio.studioctl read reel ci-dummy > /tmp/read2.json
+          $PY - <<'PYEOF'
+          import json
+          d = json.load(open('/tmp/read2.json'))
+          cap = d['document']['scenes'][0]['caption']
+          print('reopened caption:', cap)
+          assert cap == '애플 실리콘에서 수정한 한글 자막입니다'
+          PYEOF
+
+          # MCP stdio: list tools, read back edited caption, validate
+          cat > /tmp/mcp_check.py <<'PYEOF'
+          import asyncio, os, sys
+          from mcp import ClientSession, StdioServerParameters
+          from mcp.client.stdio import stdio_client
+          async def main():
+              params = StdioServerParameters(command=sys.executable,
+                  args=[os.path.join(os.getcwd(), 'studio/run_mcp.py'), '--port', '8770'])
+              async with stdio_client(params) as (read, write):
+                  async with ClientSession(read, write) as s:
+                      await s.initialize()
+                      tools = sorted(t.name for t in (await s.list_tools()).tools)
+                      print('MCP tools:', ','.join(tools))
+                      r = await s.call_tool('read_project', {'kind': 'reel', 'name': 'ci-dummy'})
+                      text = ''.join(c.text for c in r.content if hasattr(c, 'text'))
+                      assert '애플 실리콘에서 수정한 한글 자막입니다' in text
+                      print('MCP read_project shows edited Korean caption')
+                      v = await s.call_tool('validate_project', {'name': 'ci-dummy'})
+                      vtext = ''.join(c.text for c in v.content if hasattr(c, 'text'))
+                      print('MCP validate_project:', vtext[:200])
+                      assert 'PASS' in vtext
+              print('MCP CHECK PASS')
+          asyncio.run(main())
+          PYEOF
+          $PY /tmp/mcp_check.py
+
+          # Validate via CLI gate
+          $PY -m studio.studioctl validate ci-dummy | tee /tmp/validate.json
+
+          # Ensure Remotion browser, then export MP4 through Studio render job
+          (cd reels-pipeline && ./node_modules/.bin/remotion browser ensure)
+          $PY -m studio.studioctl render ci-dummy | tee /tmp/render.json
+          JOB=$($PY -c "import json;print(json.load(open('/tmp/render.json'))['id'])")
+          for i in $(seq 1 120); do
+            $PY -m studio.studioctl status "$JOB" > /tmp/job.json
+            STATUS=$($PY -c "import json;print(json.load(open('/tmp/job.json')).get('status',''))")
+            echo "render job $JOB status: $STATUS"
+            [ "$STATUS" = "done" ] && break
+            [ "$STATUS" = "failed" ] && { cat /tmp/job.json; exit 1; }
+            sleep 10
+          done
+          test "$STATUS" = "done"
+          ls -lh reels-pipeline/out/ci-dummy-final.mp4
+          ffprobe -v error -show_entries format=duration,size -show_entries stream=codec_type,codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 reels-pipeline/out/ci-dummy-final.mp4 | tee /tmp/ffprobe.txt
+          kill "$(cat /tmp/studio.pid)" || true
+
+      - name: Evidence summary
+        if: always()
+        run: |
+          {
+            echo "## macOS arm64 verification evidence"
+            echo "- runner: macos-15, arch: $(uname -m)"
+            echo "- checkout SHA: $(git rev-parse HEAD)"
+            echo "- tested stack ancestor: 687987d6c3a9f1a9841d74d5051ab4a23d41a4e7 (PR #10 head; this branch adds only this workflow)"
+            echo "- flow: fresh checkout -> Conda/Node 24/FFmpeg -> setup.sh (no --render) -> Studio dummy reel create -> CLI Korean caption edit -> reopen -> MCP read/validate -> Studio MP4 export"
+            echo "- setup.sh --render demo.mp4 was NOT run; no demo render is claimed as E2E evidence"
+            echo "- still unverified even if green: logged-in Codex, Slack -> lee Mac, CapCut on real device"
+            echo '```'
+            cat /tmp/ffprobe.txt 2>/dev/null || echo "ffprobe output missing (export did not complete)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
