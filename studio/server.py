@@ -57,6 +57,33 @@ def job_ledger_entry(job_id):
     return _ledger_read().get(job_id)
 
 
+def _reconcile_prepared(ledger, project, current, exclude_job_id=None):
+    """Finalize prepared jobs for one project before another write.
+
+    A prepared entry whose manuscript already sits at its applied
+    revision did apply (crash between save and ledger finalize), so it
+    is finalized to "applied" in place; otherwise a later editor save
+    would move the manuscript past the applied revision and the job's
+    receipt would become undecidable. A prepared entry whose manuscript
+    still sits at its expected revision has not saved yet: another
+    write would orphan it the same way, so it is returned as blocking
+    and the caller must refuse the write until the job is retried.
+    Returns (blocking_entry_or_None, ledger_changed).
+    """
+    blocking, changed = None, False
+    for entry in ledger.values():
+        if entry.get("state") != "prepared" or entry.get("project") != project:
+            continue
+        if entry.get("job_id") == exclude_job_id:
+            continue
+        if current == entry.get("applied_revision"):
+            entry["state"] = "applied"
+            changed = True
+        elif current == entry.get("expected_revision"):
+            blocking = blocking or entry
+    return blocking, changed
+
+
 def apply_job_revision(path, expected, update, job_id, job_digest, project):
     """Apply one runner job at most once. Returns (status, payload).
 
@@ -75,16 +102,31 @@ def apply_job_revision(path, expected, update, job_id, job_digest, project):
     with PROJECT_LOCK:
         ledger = _ledger_read()
         entry = ledger.get(job_id)
+        if entry is not None and (entry.get("job_digest") != job_digest
+                                  or entry.get("project") != project):
+            return 409, {"error": "같은 job_id로 다른 작업이 이미 접수됐습니다.",
+                         "job_status": "conflict"}
+        if entry is not None and entry.get("state") == "applied":
+            # The recorded receipt stands even if the manuscript has
+            # since moved to a newer revision (or is gone).
+            return 200, {"ok": True, "revision": entry["applied_revision"],
+                         "job_status": "applied", "recovered": True}
         try:
             with open(path, encoding="utf-8") as f:
                 previous = f.read()
         except FileNotFoundError:
             return 404, {"error": "no manuscript"}
         current = agent_edit.revision(previous)
+        blocking, changed = _reconcile_prepared(ledger, project, current,
+                                                exclude_job_id=job_id)
+        if changed:
+            _ledger_write(ledger)
+        if blocking is not None:
+            return 409, {"error": "먼저 접수된 작업이 아직 확정되지 않았습니다. "
+                                  "그 작업을 재시도한 뒤 다시 시도하세요.",
+                         "job_status": "prepared",
+                         "pending_job_id": blocking.get("job_id")}
         if entry is not None:
-            if entry.get("job_digest") != job_digest or entry.get("project") != project:
-                return 409, {"error": "같은 job_id로 다른 작업이 이미 접수됐습니다.",
-                             "job_status": "conflict"}
             if current == entry.get("applied_revision"):
                 if entry.get("state") != "applied":
                     entry["state"] = "applied"
@@ -500,17 +542,26 @@ class H(BaseHTTPRequestHandler):
             if entry is None:
                 return self.send_json({"job_id": job_id, "job_status": "unknown"}, 404)
             # A prepared entry whose manuscript already reached the
-            # applied revision did apply; report it as such.
+            # applied revision did apply; finalize it in the ledger,
+            # not just in this response, so a later editor save cannot
+            # move the manuscript past the point where this is decidable.
             status = entry.get("state")
             if status == "prepared":
                 kind, _, name = str(entry.get("project", "")).partition(":")
                 if kind in ("card", "reel") and agent_edit.SLUG.fullmatch(name):
                     try:
                         with open(self.project_path(kind, name), encoding="utf-8") as f:
-                            if agent_edit.revision(f.read()) == entry.get("applied_revision"):
-                                status = "applied"
+                            current = agent_edit.revision(f.read())
                     except OSError:
-                        pass
+                        current = None
+                    if current is not None:
+                        with PROJECT_LOCK:
+                            ledger = _ledger_read()
+                            _, changed = _reconcile_prepared(
+                                ledger, entry.get("project"), current)
+                            if changed:
+                                _ledger_write(ledger)
+                            status = ledger.get(job_id, entry).get("state", status)
             return self.send_json({"job_id": job_id, "job_status": status,
                                    "job_digest": entry.get("job_digest"),
                                    "project": entry.get("project"),
@@ -539,7 +590,9 @@ class H(BaseHTTPRequestHandler):
                 raise ValueError("원고는 객체여야 합니다.")
         except (ValueError, TypeError, RecursionError) as e:
             return self.send_json({"error": f"JSON 오류: {e}"}, 400)
-        return self.save_revision(p, body.get("revision"), lambda _: text)
+        kind = "card" if m[1] == "cards" else "reel"
+        return self.save_revision(p, body.get("revision"), lambda _: text,
+                                  project=f"{kind}:{m[2]}")
 
     @staticmethod
     def project_path(kind, name):
@@ -547,13 +600,28 @@ class H(BaseHTTPRequestHandler):
             return os.path.join(REELS, "examples", name + ".json")
         return os.path.join(CARDS, "produced", "cards", name, "manuscript.json")
 
-    def save_revision(self, path, expected, update):
+    def save_revision(self, path, expected, update, project=None):
         if not isinstance(expected, str) or not agent_edit.REVISION.fullmatch(expected):
             return self.send_json({"error": "프로젝트를 먼저 불러오고 현재 버전으로 저장하세요."}, 400)
         with PROJECT_LOCK:
             try:
                 with open(path, encoding="utf-8") as f:
                     previous = f.read()
+                if project is not None:
+                    # Settle any prepared runner job before this write
+                    # moves the manuscript: finalize it if its edit is
+                    # already saved, refuse if it has not saved yet.
+                    ledger = _ledger_read()
+                    blocking, changed = _reconcile_prepared(
+                        ledger, project, agent_edit.revision(previous))
+                    if changed:
+                        _ledger_write(ledger)
+                    if blocking is not None and expected == agent_edit.revision(previous):
+                        return self.send_json(
+                            {"error": "먼저 접수된 작업이 아직 확정되지 않았습니다. "
+                                      "그 작업을 재시도한 뒤 다시 저장하세요.",
+                             "job_status": "prepared",
+                             "pending_job_id": blocking.get("job_id")}, 409)
                 if agent_edit.revision(previous) != expected:
                     return self.send_json({"error": "다른 편집이 먼저 저장됐습니다. 다시 열어 변경을 확인하세요."}, 409)
                 text = update(previous)
@@ -590,7 +658,8 @@ class H(BaseHTTPRequestHandler):
                     body.get("job_id"), body.get("job_digest"),
                     f"{kind}:{name}")
                 return self.send_json(payload, code)
-            return self.save_revision(project_path, body.get("revision"), update)
+            return self.save_revision(project_path, body.get("revision"), update,
+                                      project=f"{kind}:{name}")
         if path == "/api/agent/local-draft":
             try:
                 args = local_agent.brief(body)

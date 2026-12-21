@@ -253,6 +253,60 @@ class JobLedgerTest(unittest.TestCase):
         self.assertEqual((code, payload["job_status"]), (200, "applied"))
         self.assertEqual(Path(self.path).read_text(), applied_text)
 
+    def editor_save(self, expected, text):
+        handler = self.server.H.__new__(self.server.H)
+        handler.send_json = lambda payload, code=200: (code, payload)
+        return handler.save_revision(self.path, expected, lambda _: text,
+                                     project="reel:demo")
+
+    def test_prepared_finalized_by_editor_save_then_job_recovers(self):
+        # dot PR #11 re-review: runner save succeeds, crash before the
+        # ledger finalize, editor saves normally (200), then the job is
+        # re-queried/resent. The receipt must not be lost to 409/prepared.
+        code, payload = self.apply()
+        applied_revision = payload["revision"]
+        ledger = json.loads(Path(self.server.JOB_LEDGER).read_text())
+        ledger["job-1"]["state"] = "prepared"  # crash before finalize
+        Path(self.server.JOB_LEDGER).write_text(json.dumps(ledger))
+        code, payload = self.editor_save(
+            applied_revision, '{"scenes": [{"caption": "편집기 수정"}]}')
+        self.assertEqual(code, 200)
+        # The editor save finalized the prepared entry before writing.
+        ledger = json.loads(Path(self.server.JOB_LEDGER).read_text())
+        self.assertEqual(ledger["job-1"]["state"], "applied")
+        # Resending the job returns the recorded revision, no re-edit,
+        # even though the manuscript is now at a newer revision.
+        code, payload = self.apply()
+        self.assertEqual((code, payload["job_status"]), (200, "applied"))
+        self.assertEqual(payload["revision"], applied_revision)
+        self.assertEqual(self.updates, 1)
+
+    def test_applied_receipt_returned_after_manuscript_moves_on(self):
+        code, payload = self.apply()
+        applied_revision = payload["revision"]
+        Path(self.path).write_text('{"scenes": [{"caption": "더 새 버전"}]}')
+        code, payload = self.apply()
+        self.assertEqual((code, payload["job_status"]), (200, "applied"))
+        self.assertEqual(payload["revision"], applied_revision)
+        self.assertEqual(self.updates, 1)
+
+    def test_editor_save_blocked_while_prepared_not_yet_saved(self):
+        # Prepared but the manuscript never saved: an editor write would
+        # orphan the job, so it is refused until the job is retried.
+        applied_text = '{"scenes": [{"caption": "새 자막"}]}'
+        Path(self.server.JOB_LEDGER).write_text(json.dumps({"job-1": {
+            "job_id": "job-1", "job_digest": "d" * 64, "project": "reel:demo",
+            "expected_revision": self.expected,
+            "applied_revision": self.agent_edit.revision(applied_text),
+            "state": "prepared"}}))
+        code, payload = self.editor_save(self.expected, '{"scenes": []}')
+        self.assertEqual((code, payload["job_status"]), (409, "prepared"))
+        self.assertEqual(Path(self.path).read_text(), '{"scenes": []}')
+        # Retrying the job still applies it exactly once.
+        code, payload = self.apply()
+        self.assertEqual((code, payload["job_status"]), (200, "applied"))
+        self.assertEqual(Path(self.path).read_text(), applied_text)
+
     def test_same_job_id_different_digest_conflicts(self):
         self.apply()
         code, payload = self.server.apply_job_revision(
