@@ -17,8 +17,9 @@ a from-scratch dependency install is not yet verified): gate PASS (3 scenes, 10.
 render produced a 10.0s MP4. The designated fonts (Pretendard
 Black/ExtraBold/Bold, JetBrains Mono Bold) are committed under
 `public/fonts/` with OFL 1.1 licenses and provenance in
-`public/fonts/FONTS.md`, so a fresh clone renders with zero font 404s
-instead of falling back to system fonts.
+`public/fonts/FONTS.md`. Fonts are included; clean-clone Mac render
+verification (font 404 count 0, designated typefaces loaded) is still
+pending, so do not treat bundling alone as render-verified.
 
 ## Your own manuscript
 

@@ -86,8 +86,9 @@ venv.
 The public demo generates SFX/BGM locally. The designated fonts
 (Pretendard Black/ExtraBold/Bold, JetBrains Mono Bold) ship in
 `reels-pipeline/public/fonts/` with their OFL 1.1 licenses, versions,
-sources and SHA-256 sums in `FONTS.md` there; a fresh clone should
-render with zero font 404s. The original voice
+sources and SHA-256 sums in `FONTS.md` there. Fonts are included;
+clean-clone Mac render verification (font 404 count 0, designated
+typefaces loaded) is still pending. The original voice
 generation depends on a Muse-only TTS executable. Transfer real work and
 authorized audio privately, not in a public commit.
 
