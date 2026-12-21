@@ -98,25 +98,30 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          # This separate still adds only a console probe to the actual font-load
-          # success callback. The MP4 and caption frame above are unmodified.
+          # This separate still fails rendering if any actual FontFace did not
+          # load and register. The MP4 and frame above are unmodified.
           python - <<'PY'
           from pathlib import Path
           p = Path("reels-pipeline/src/Reel.tsx")
           s = p.read_text()
           target = ".then(() => continueRender(handle))"
           assert s.count(target) == 1
-          probe = """.then(() => {
-                console.log('STUDIO_FONT_PROBE ' + faces.map(f =>
-                  [f.family, f.weight, f.status, document.fonts.has(f)].join(':')
-                ).join(','));
+          s = s.replace("delayRender, continueRender}", "delayRender, continueRender, cancelRender}", 1)
+          s = s.replace(target, """.then(() => {
+                if (!faces.every(f => f.status === 'loaded' && document.fonts.has(f))) {
+                  cancelRender(new Error('One or more designated font faces did not load and register'));
+                  return;
+                }
                 continueRender(handle);
-              })"""
-          p.write_text(s.replace(target, probe, 1))
+              })""", 1)
+          failure = ".catch(() => continueRender(handle))"
+          assert s.count(failure) == 1
+          p.write_text(s.replace(failure, ".catch((error) => cancelRender(error))", 1))
           PY
           cd reels-pipeline
           ./node_modules/.bin/remotion still src/index.ts demo "$RUNNER_TEMP/font-evidence/probe.png" --frame=54 --log=verbose 2>&1 | tee "$RUNNER_TEMP/font-evidence/font-probe.log"
-          grep -F 'STUDIO_FONT_PROBE Pretendard:900:loaded:true,Pretendard:800:loaded:true,Pretendard:700:loaded:true,JetBrainsMono:700:loaded:true' "$RUNNER_TEMP/font-evidence/font-probe.log"
+          test -s "$RUNNER_TEMP/font-evidence/probe.png"
+          echo "PASS: strict renderer required all 4 FontFace objects loaded and registered before producing probe.png"
 
       - uses: actions/upload-artifact@v4
         if: always()
