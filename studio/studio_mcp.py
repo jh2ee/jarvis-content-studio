@@ -50,7 +50,11 @@ def make_server(port: int) -> FastMCP:
 
     @mcp.tool()
     def edit_project(kind: Kind, name: str, revision: str, edits: list[dict[str, Any]]) -> dict[str, Any]:
-        """Atomically apply 1–30 edits. Each has a zero-based index. Card: headline, body,
+        """Atomically apply 1–30 edits. Field edits have a zero-based index. Structural
+        edits: {"op":"add","index":1,"item":{...}} (index optional = append; reel item is
+        caption/dur/transition, card item is headline/body/type), {"op":"delete","index":1},
+        {"op":"move","from":2,"to":0}, {"op":"duplicate","index":1} (copies drop voice/word
+        alignment and visual-inspection proof). Card: headline, body,
         or asset_id + asset_kind generated + asset_rights + asset_tags (content tags).
         Reel: caption, dur, transition, or asset_id + asset_kind (generated/capture/official/stock)
         + asset_rights. Only supply usage rights you can confirm. Does not publish."""

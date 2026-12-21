@@ -1,4 +1,6 @@
 import base64
+import os
+import sys
 from http.server import ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
@@ -12,6 +14,8 @@ from urllib.request import Request
 from PIL import Image
 from studio import server
 from studio.studioctl import StudioClient
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 class AgentToolsTest(unittest.TestCase):
@@ -93,3 +97,88 @@ class AgentToolsTest(unittest.TestCase):
         slide["evidence_claim"] = "실증"
         errors, _ = gate.validate_deck(edited, root)
         self.assertTrue(any("실증으로 세지 않는다" in msg for msg in errors), errors)
+
+    def test_structural_edits_add_move_duplicate_delete(self):
+        rev = self.client.request(self.path)["revision"]
+        out = self.client.edit_project("reel", "draft", rev, [
+            {"op": "add", "index": 1, "item": {"caption": "inserted", "dur": 2.5}},
+            {"op": "duplicate", "index": 1},
+            {"op": "move", "from": 3, "to": 1},
+            {"op": "delete", "index": 0},
+        ])
+        doc = self.client.read_project("reel", "draft")["document"]
+        self.assertEqual([sc["caption"] for sc in doc["scenes"]],
+                         ["old", "inserted", "inserted"])
+        self.assertTrue(all(sc["type"] == "studio-note" for sc in doc["scenes"][1:]))
+        self.assertNotEqual(rev, out["revision"])
+
+    def test_structural_edits_reject_forgery_and_keep_last_row(self):
+        rev = self.client.request(self.path)["revision"]
+        for edits in (
+            [{"op": "add", "item": {"caption": "x", "voice": "fake.mp3"}}],
+            [{"op": "add", "item": {"caption": "x", "media": {"src": "a.png"}}}],
+            [{"op": "add", "index": 9, "item": {"caption": "x"}}],
+            [{"op": "move", "from": 0, "to": 9}],
+            [{"op": "delete", "index": 0}, {"op": "delete", "index": 0}],
+            [{"op": "explode", "index": 0}],
+        ):
+            with self.assertRaises(HTTPError) as e:
+                self.client.edit_project("reel", "draft", rev, edits)
+            self.assertEqual(e.exception.code, 400, edits)
+        doc = self.client.read_project("reel", "draft")["document"]
+        self.assertEqual(len(doc["scenes"]), 2)
+
+    def test_duplicate_drops_voice_and_inspection_proof(self):
+        from studio import agent_edit
+        doc = {"scenes": [{"type": "studio-note", "caption": "a", "voice": "v.mp3",
+                           "words": [{"w": "a"}]}]}
+        agent_edit.apply_edits(doc, "reel", [{"op": "duplicate", "index": 0}],
+                               self.reels, self.cards)
+        self.assertNotIn("voice", doc["scenes"][1])
+        self.assertNotIn("words", doc["scenes"][1])
+        deck = {"slides": [{"type": "check", "headline": ["h"],
+                            "visual_inspection": {"thumb160": "통과"}}]}
+        agent_edit.apply_edits(deck, "card", [
+            {"op": "duplicate", "index": 0},
+            {"op": "add", "item": {"headline": "new", "body": "b", "type": "steps"}},
+        ], self.reels, self.cards)
+        self.assertNotIn("visual_inspection", deck["slides"][1])
+        self.assertEqual(deck["slides"][2]["headline"], ["new"])
+
+    def test_added_cards_match_renderer_schema(self):
+        # New cards must be editable drafts in the renderer schema, with
+        # placeholders instead of invented figures/evidence.
+        from studio import agent_edit
+        sys.path.insert(0, os.path.join(ROOT, "framework-v3", "src"))
+        import render as card_render
+        for row_type in ("compare", "calc", "steps", "check"):
+            deck = {"account": "ai.tool.zip", "caption": "c", "slides": [
+                {"type": "check", "title": ["h"], "items": []}]}
+            agent_edit.apply_edits(deck, "card", [
+                {"op": "add", "item": {"headline": "새 장", "body": "첫째\n둘째",
+                                       "type": row_type}},
+            ], self.reels, self.cards)
+            slide = deck["slides"][1]
+            for field in card_render.REQUIRED[row_type]:
+                self.assertIn(field, slide, (row_type, field))
+            self.assertEqual(slide["title"], ["새 장"])
+            self.assertEqual(slide["evidence_source"], "출처 확인 필요")
+            self.assertEqual(slide["checked_at"], "")
+            errors, _ = card_render.validate(
+                {"account": "ai.tool.zip", "caption": "c",
+                 "slides": [slide]}, self.cards)
+            self.assertFalse([e for e in errors
+                              if "missing required field" in e], errors)
+            if row_type in ("steps", "check"):
+                self.assertEqual([i["title"] for i in slide["items"]],
+                                 ["첫째", "둘째"])
+            if row_type == "calc":
+                self.assertEqual(slide["result"], "확인 필요")
+                self.assertEqual(slide["bars"][0]["display"], "확인 필요")
+        # Headline edits keep the renderer title in sync.
+        deck = {"slides": [{"type": "steps", "headline": ["old"],
+                            "title": ["old"], "items": []}]}
+        agent_edit.apply_edits(deck, "card",
+                               [{"index": 0, "headline": "new"}],
+                               self.reels, self.cards)
+        self.assertEqual(deck["slides"][0]["title"], ["new"])

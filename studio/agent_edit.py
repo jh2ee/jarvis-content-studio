@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import copy
 import warnings
 
 IMAGE_BYTES = 8 * 1024 * 1024
@@ -94,6 +95,122 @@ def write_bytes(path, data):
                 os.unlink(tmp)
 
 
+CARD_TYPES = {"compare", "calc", "steps", "check"}
+MAX_ROWS = 60
+
+
+def _index(value, rows, allow_end=False):
+    limit = len(rows) if allow_end else len(rows) - 1
+    if type(value) is not int or not 0 <= value <= limit:
+        raise ValueError("존재하는 장면/페이지 번호를 지정하세요. 첫 인덱스는 0입니다.")
+    return value
+
+
+def _new_row(kind, item):
+    if not isinstance(item, dict):
+        raise ValueError("추가할 장면/페이지는 객체여야 합니다.")
+    if kind == "reel":
+        if not set(item) <= {"caption", "dur", "transition"}:
+            raise ValueError("새 장면은 caption·dur·transition만 지정할 수 있습니다. 이미지·음성은 별도 도구로 넣으세요.")
+        caption = item.get("caption")
+        if not isinstance(caption, str) or not caption.strip() or len(caption) > 600:
+            raise ValueError("새 장면 자막은 1~600자로 입력하세요.")
+        dur = item.get("dur", 3)
+        if type(dur) not in (float, int) or not 1.2 <= dur <= 60 or not math.isfinite(dur):
+            raise ValueError("길이는 1.2~60초입니다.")
+        row = {"type": "studio-note", "dur": dur, "caption": caption}
+        if "transition" in item:
+            if item["transition"] not in TRANSITIONS:
+                raise ValueError("지원하지 않는 전환입니다.")
+            row["transition"] = item["transition"]
+        return row
+    if not set(item) <= {"headline", "body", "type"}:
+        raise ValueError("새 페이지는 headline·body·type만 지정할 수 있습니다. 이미지는 별도 도구로 넣으세요.")
+    headline = item.get("headline")
+    if not isinstance(headline, str) or not headline.strip() or len(headline) > 600:
+        raise ValueError("새 페이지 제목은 1~600자로 입력하세요.")
+    body = item.get("body", "")
+    if not isinstance(body, str) or len(body) > 600:
+        raise ValueError("새 페이지 본문은 600자 이하여야 합니다.")
+    row_type = item.get("type", "check")
+    if row_type not in CARD_TYPES:
+        raise ValueError("새 페이지 유형은 compare·calc·steps·check 중 하나여야 합니다.")
+    # A new card is an editable draft in the renderer's schema, not a memo:
+    # fill every required field, but only with explicit "확인 필요"
+    # placeholders. No numbers, verdicts or evidence are invented; the
+    # image/source gates keep it unrenderable until a human/agent supplies
+    # a real subject image and checked sources.
+    title = headline.splitlines()
+    lines = [line.strip() for line in body.splitlines() if line.strip()][:6]
+    row = {"type": row_type, "headline": title, "title": title, "body": body,
+           "image": "", "claim_keywords": [],
+           "evidence_source": "출처 확인 필요", "checked_at": "",
+           "asset_kind": "캡처슬롯"}
+    if row_type in ("steps", "check"):
+        items = [{"title": line, "sub": ""} for line in lines]
+        while len(items) < 2:
+            items.append({"title": "확인 필요", "sub": "조건·근거 입력 필요"})
+        if row_type == "check":
+            for it in items:
+                it["mark"] = "warn" if it["title"] == "확인 필요" else "check"
+        row["items"] = items
+        row["note"] = "" if lines else "항목 입력 필요"
+    elif row_type == "compare":
+        row["left"] = {"label": "A안", "value": "확인 필요",
+                       "rows": lines[:3] or ["기준 확인 필요"]}
+        row["right"] = {"label": "B안", "value": "확인 필요",
+                        "rows": ["기준 확인 필요"]}
+        row["verdict"] = "비교 기준 확인 필요"
+    else:  # calc: bar value is a scale placeholder, never a claimed figure
+        row["formula"] = "숫자 입력 필요"
+        row["result"] = "확인 필요"
+        row["bars"] = [{"label": "기준", "value": 1, "display": "확인 필요"}]
+        row["note"] = "확인 전 수치 아님 — 조건과 함께 입력 필요"
+    return row
+
+
+def structural_edit(edit, kind, rows):
+    """Apply add/delete/move/duplicate. Return False for field edits."""
+    op = edit.get("op")
+    if op is None:
+        return False
+    if op == "add":
+        if not set(edit) <= {"op", "index", "item"}:
+            raise ValueError("지원하지 않는 추가 필드입니다.")
+        if len(rows) >= MAX_ROWS:
+            raise ValueError(f"장면/페이지는 최대 {MAX_ROWS}개입니다.")
+        index = _index(edit["index"], rows, allow_end=True) if "index" in edit else len(rows)
+        rows.insert(index, _new_row(kind, edit.get("item")))
+    elif op == "delete":
+        if set(edit) != {"op", "index"}:
+            raise ValueError("삭제는 index만 지정하세요.")
+        if len(rows) <= 1:
+            raise ValueError("마지막 장면/페이지는 삭제할 수 없습니다.")
+        rows.pop(_index(edit.get("index"), rows))
+    elif op == "move":
+        if set(edit) != {"op", "from", "to"}:
+            raise ValueError("이동은 from·to만 지정하세요.")
+        src = _index(edit.get("from"), rows)
+        dst = _index(edit.get("to"), rows)
+        rows.insert(dst, rows.pop(src))
+    elif op == "duplicate":
+        if set(edit) != {"op", "index"}:
+            raise ValueError("복제는 index만 지정하세요.")
+        if len(rows) >= MAX_ROWS:
+            raise ValueError(f"장면/페이지는 최대 {MAX_ROWS}개입니다.")
+        index = _index(edit.get("index"), rows)
+        row = copy.deepcopy(rows[index])
+        # A copy must not inherit proof of work done on the original:
+        # voice/word alignment and visual inspection belong to that row only.
+        for key in ("voice", "words", "visual_inspection", "checked_at",
+                    "defect_check", "defect_inspection"):
+            row.pop(key, None)
+        rows.insert(index + 1, row)
+    else:
+        raise ValueError("지원하지 않는 편집 연산입니다. add·delete·move·duplicate 중 하나여야 합니다.")
+    return True
+
+
 def apply_edits(doc, kind, edits, reels, project_folder):
     writes = {}
     rows = doc.get("scenes" if kind == "reel" else "slides")
@@ -102,6 +219,8 @@ def apply_edits(doc, kind, edits, reels, project_folder):
     fields = ({"caption", "dur", "transition", "asset_id", "asset_kind", "asset_rights"}
               if kind == "reel" else {"headline", "body", "asset_id", "asset_kind", "asset_rights", "asset_tags"})
     for edit in edits:
+        if isinstance(edit, dict) and structural_edit(edit, kind, rows):
+            continue
         if not isinstance(edit, dict) or not set(edit) <= (fields | {"index"}) or len(edit) < 2:
             raise ValueError("지원하지 않는 편집 필드입니다.")
         i = edit.get("index")
@@ -113,6 +232,8 @@ def apply_edits(doc, kind, edits, reels, project_folder):
             if not isinstance(val, str) or len(val) > 600 or not val.strip():
                 raise ValueError("편집 문구는 1~600자로 입력하세요.")
             row[key] = val.splitlines() if key == "headline" else val
+            if key == "headline" and kind == "card" and row.get("type") in CARD_TYPES:
+                row["title"] = row[key]
             if kind == "card":
                 row.pop("visual_inspection", None)
                 row.pop("checked_at", None)
