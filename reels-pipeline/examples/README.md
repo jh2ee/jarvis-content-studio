@@ -14,10 +14,12 @@ bash scripts/setup.sh --render
 
 Verified 2026-12-20 from a clean source copy (existing node_modules reused;
 a from-scratch dependency install is not yet verified): gate PASS (3 scenes, 10.0s),
-render produced a 10.0s MP4. The renderer fonts are committed under
+render produced a 10.0s MP4. The renderer fonts are now committed under
 `public/fonts/` (Pretendard 1.309 and JetBrains Mono 2.211, both SIL
-OFL 1.1; provenance and checksums in `public/fonts/README.md`), so a
-fresh clone renders with the intended typefaces and no font 404s.
+OFL 1.1; upstream sources and checksums in `public/fonts/README.md`).
+Clean-clone Mac render verification (font 404 count 0, designated
+typefaces loaded) is still pending, so treat the bundled fonts as
+included but not yet render-verified on Mac.
 
 ## Your own manuscript
 

@@ -2,8 +2,7 @@
 
 These are the unmodified upstream font files `src/Reel.tsx` loads through
 `staticFile('fonts/...')`. They are committed so a fresh clone renders with
-the intended typefaces instead of logging font 404s and falling back to
-system fonts. No subsetting or other modification was applied.
+the intended typefaces instead of relying on system-font fallback. No subsetting or other modification was applied.
 
 | File | Family / version | License | SHA-256 |
 | --- | --- | --- | --- |
@@ -15,3 +14,23 @@ system fonts. No subsetting or other modification was applied.
 Full license texts: `LICENSE-Pretendard.txt`, `LICENSE-JetBrainsMono.txt`.
 Pretendard carries the Korean captions. JetBrains Mono has no Hangul
 glyphs and is used only for numbers and code-style text.
+
+## Upstream sources
+
+- Pretendard: official release archive
+  https://github.com/orioncactus/pretendard/releases/download/v1.3.9/Pretendard-1.3.9.zip
+  (release v1.3.9; the bundled static OTF files report internal
+  Version 1.309). Files taken unmodified from that release:
+  `Pretendard-Black.otf`, `Pretendard-ExtraBold.otf`,
+  `Pretendard-Bold.otf`. Verify by downloading the archive and comparing
+  the SHA-256 values above.
+- JetBrains Mono: official repository
+  https://github.com/JetBrains/JetBrainsMono and its releases page
+  https://github.com/JetBrains/JetBrainsMono/releases
+  (the bundled file reports internal Version 2.211). File taken
+  unmodified: `fonts/ttf/JetBrainsMono-Bold.ttf` in the release archive.
+  Verify against the SHA-256 above.
+
+Mac clean-clone render verification (font 404 count 0, designated
+typefaces loaded, Korean captions unclipped) is still pending; bundling
+alone is not claimed as render verification.
