@@ -516,6 +516,38 @@ class JobLedgerTest(unittest.TestCase):
         ledger = json.loads(Path(self.server.JOB_LEDGER).read_text())
         self.assertEqual(ledger["job-1"]["state"], "prepared")
 
+    def test_corrupt_ledger_is_503_never_empty_and_untouched(self):
+        # dot PR #14: a ledger read/parse failure must not become an
+        # empty ledger (that could re-apply a job or overwrite the
+        # only receipt). Every path fails retryably and writes nothing.
+        for bad in ("{broken", "[]", '{"job-1": 3}'):
+            Path(self.server.JOB_LEDGER).write_text(bad)
+            code, payload = self.apply()
+            self.assertEqual(code, 503, bad)
+            self.assertEqual(payload["error_code"], "ledger_unavailable")
+            self.assertTrue(payload["retryable"])
+            code, payload = self.server.cancel_prepared_job("job-1", self.path)
+            self.assertEqual((code, payload["error_code"]),
+                             (503, "ledger_unavailable"))
+            code, payload = self.editor_save(self.expected, '{"scenes": []}')
+            self.assertEqual((code, payload["error_code"]),
+                             (503, "ledger_unavailable"))
+            self.assertEqual(Path(self.server.JOB_LEDGER).read_text(), bad)
+            self.assertEqual(Path(self.path).read_text(), '{"scenes": []}')
+        self.assertEqual(self.updates, 0)
+        # Recovery: a readable ledger lets the same job apply once.
+        Path(self.server.JOB_LEDGER).write_text("{}")
+        code, payload = self.apply()
+        self.assertEqual((code, payload["job_status"]), (200, "applied"))
+        self.assertEqual(self.updates, 1)
+
+    def test_unreadable_ledger_path_is_503_not_empty(self):
+        Path(self.server.JOB_LEDGER).mkdir()
+        code, payload = self.apply()
+        self.assertEqual((code, payload["error_code"]),
+                         (503, "ledger_unavailable"))
+        self.assertEqual(self.updates, 0)
+
     def test_revision_conflict_409_is_not_retryable(self):
         code, payload = self.editor_save("f" * 64, '{"scenes": []}')
         self.assertEqual(code, 409)

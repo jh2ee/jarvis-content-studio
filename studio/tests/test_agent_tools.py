@@ -1,4 +1,5 @@
 import base64
+import json
 import os
 import sys
 from http.server import ThreadingHTTPServer
@@ -56,6 +57,65 @@ class AgentToolsTest(unittest.TestCase):
             self.client.request("/api/tools/apply-edits", data)
         self.assertEqual(e.exception.code,400)
         self.assertIn('"caption": "new"', self.client.request(self.path)["text"])
+
+    def test_ledger_failure_503_retry_recovery_over_http(self):
+        # dot PR #14: corrupt ledger over the real Studio HTTP path.
+        # Failure is a retryable 503 (never "unknown"/empty), the
+        # manuscript and ledger bytes stay untouched, and after
+        # recovery the runner retry applies exactly once; receipt
+        # lookup and resend then recover without a second edit.
+        from studio import remote_runner
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        ledger = tmp / "ledger.json"
+        self.enterContext(patch.object(server, "JOB_LEDGER", str(ledger)))
+        rev = self.client.request(self.path)["revision"]
+        job = {"job_id": "job-ledger-1", "kind": "reel", "name": "draft",
+               "revision": rev, "edits": [{"index": 1, "caption": "new"}]}
+        inbox, receipts = tmp / "inbox", tmp / "receipts"
+        inbox.mkdir()
+        (inbox / "job-ledger-1.json").write_text(json.dumps(job))
+        ledger.write_text("{broken")
+        out = remote_runner.run_once(inbox, receipts, {"reel:draft"},
+                                     self.client, now=1000.0)
+        self.assertEqual(out[0]["status"], "retrying")
+        self.assertFalse((receipts / "job-ledger-1.json").exists())
+        self.assertIn('"caption": "old"', self.client.request(self.path)["text"])
+        self.assertEqual(ledger.read_text(), "{broken")
+        with self.assertRaises(HTTPError) as e:
+            self.client.job_result("job-ledger-1")
+        self.assertEqual(e.exception.code, 503)
+        self.assertEqual(json.loads(e.exception.read())["error_code"],
+                         "ledger_unavailable")
+        # Recovery: readable ledger, retry after backoff applies once.
+        ledger.write_text("{}")
+        out = remote_runner.run_once(inbox, receipts, {"reel:draft"},
+                                     self.client, now=1010.0)
+        self.assertEqual(out[0]["status"], "applied")
+        applied_revision = out[0]["applied_revision"]
+        self.assertEqual(self.client.job_result("job-ledger-1")["job_status"],
+                         "applied")
+        self.assertEqual(remote_runner.run_once(
+            inbox, receipts, {"reel:draft"}, self.client, now=1020.0), [])
+        # Corrupt again after applying: lookup/resend are 503, not
+        # unknown, and nothing edits; restoring recovers the receipt.
+        saved = ledger.read_text()
+        ledger.write_text("{broken again")
+        with self.assertRaises(HTTPError) as e:
+            self.client.job_result("job-ledger-1")
+        self.assertEqual(e.exception.code, 503)
+        data = {**job, "job_digest": remote_runner.job_digest(job)}
+        with self.assertRaises(HTTPError) as e:
+            self.client.request("/api/tools/apply-edits", data)
+        self.assertEqual(e.exception.code, 503)
+        self.assertEqual(ledger.read_text(), "{broken again")
+        ledger.write_text(saved)
+        self.assertEqual(self.client.job_result("job-ledger-1")
+                         ["applied_revision"], applied_revision)
+        resent = self.client.request("/api/tools/apply-edits", data)
+        self.assertTrue(resent["recovered"])
+        self.assertEqual(resent["revision"], applied_revision)
+        text = self.client.request(self.path)["text"]
+        self.assertEqual(text.count('"caption": "new"'), 1)
 
     def test_import_and_place_generated_image(self):
         buf = BytesIO()
