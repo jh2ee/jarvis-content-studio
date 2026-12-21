@@ -35,11 +35,25 @@ def edits_digest(edits):
 
 
 def load_key(key_file=None):
-    """Read the HMAC key from a file path or STUDIO_JOB_KEY_FILE."""
-    path = key_file or os.environ.get("STUDIO_JOB_KEY_FILE")
-    if not path:
+    """Read the HMAC key, enforcing 0600 and outside-the-checkout.
+
+    These are checked, not just documented: a group/world-readable key
+    file, or one inside this repository checkout, is refused.
+    """
+    raw = key_file or os.environ.get("STUDIO_JOB_KEY_FILE")
+    if not raw:
         raise ValueError("키 파일이 필요합니다: --key-file 또는 STUDIO_JOB_KEY_FILE")
-    key = Path(path).read_bytes().strip()
+    path = Path(raw).expanduser().resolve()
+    repo_root = Path(__file__).resolve().parents[1]
+    if path == repo_root or repo_root in path.parents:
+        raise ValueError("키 파일은 저장소 체크아웃 밖에 있어야 합니다.")
+    try:
+        mode = path.stat().st_mode
+    except OSError as exc:
+        raise ValueError(f"키 파일을 읽을 수 없습니다: {exc}") from exc
+    if mode & 0o077:
+        raise ValueError("키 파일 권한은 0600이어야 합니다(group/other 접근 금지).")
+    key = path.read_bytes().strip()
     if len(key) < 32:
         raise ValueError("키는 32바이트 이상이어야 합니다.")
     return key
@@ -74,11 +88,15 @@ def mint_envelope(job, requester, approver, key, ttl_seconds=24 * 3600,
     return {**body, "signature": _sign(body, key)}
 
 
-def verify_envelope(envelope, key, now=None):
-    """Return the inner job if the envelope is authentic and current.
+class ExpiredEnvelopeError(ValueError):
+    """Authentic envelope past expiry: query-only, never apply."""
 
-    Raises ValueError with a specific reason otherwise. Callers must not
-    apply anything when this raises.
+
+def authenticate_envelope(envelope, key, now=None, check_expiry=True):
+    """Return the inner job if authentic, ignoring expiry only.
+
+    Callers may use this solely to look up an existing receipt/ledger
+    entry for an expired envelope. It never authorizes applying.
     """
     if not isinstance(envelope, dict) or set(envelope) != {
             "v", "job", "approval", "signature"}:
@@ -111,9 +129,46 @@ def verify_envelope(envelope, key, now=None):
     now = time.time() if now is None else now
     if issued > now + CLOCK_SKEW_SECONDS:
         raise ValueError("아직 유효하지 않은 승인입니다(issued_at이 미래).")
-    if now > expires:
-        raise ValueError("만료된 승인입니다. 새로 승인받아 주세요.")
+    if check_expiry and now > expires:
+        raise ExpiredEnvelopeError("만료된 승인입니다. 새로 승인받아 주세요.")
     return job
+
+
+def verify_envelope(envelope, key, now=None):
+    """Return the inner job if the envelope is authentic and current.
+
+    Raises ValueError with a specific reason otherwise. Callers must not
+    apply anything when this raises.
+    """
+    return authenticate_envelope(envelope, key, now=now)
+
+
+def load_approval_record(path, job):
+    """Load a separate approval record; CLI name args are not approval.
+
+    The record is created by the approval flow (lee's explicit approval
+    in chat/Slack) before minting, and must bind the same job_id,
+    project, base revision, and edits digest. Minting refuses a bare
+    --approver string: whoever holds the key must still present the
+    record of an actual approval decision.
+    """
+    record = json.loads(Path(path).read_text())
+    if not isinstance(record, dict):
+        raise ValueError("승인 기록은 JSON 객체여야 합니다.")
+    expected = {
+        "job_id": job.get("job_id"),
+        "project": f'{job.get("kind")}:{job.get("name")}',
+        "base_revision": job.get("revision"),
+        "edits_digest": edits_digest(job.get("edits")),
+    }
+    for field, value in expected.items():
+        if record.get(field) != value:
+            raise ValueError(f"승인 기록의 {field}가 작업과 일치하지 않습니다.")
+    if not record.get("requester") or not record.get("approver"):
+        raise ValueError("승인 기록에 requester·approver가 없습니다.")
+    if not record.get("approved_at") or not record.get("source"):
+        raise ValueError("승인 기록에 approved_at·source(승인 출처)가 없습니다.")
+    return record
 
 
 def is_envelope(obj):
@@ -125,8 +180,8 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="cmd", required=True)
     mint = sub.add_parser("mint", help="job JSON을 서명된 승인 봉투로 감싸기")
     mint.add_argument("--job", required=True, help="job JSON 파일 경로")
-    mint.add_argument("--requester", required=True)
-    mint.add_argument("--approver", required=True)
+    mint.add_argument("--approval-record", required=True,
+                      help="lee 승인 결정 기록 JSON (CLI 이름 인자만으로는 승인 처리 금지)")
     mint.add_argument("--ttl-hours", type=float, default=24)
     mint.add_argument("--key-file")
     verify = sub.add_parser("verify", help="봉투 검증만 수행")
@@ -139,7 +194,9 @@ def main(argv=None):
         job = json.loads(Path(args.job).read_text())
         # Minting validates shape but not the Mac-side allowlist.
         validate_job(job, {f'{job.get("kind")}:{job.get("name")}'})
-        envelope = mint_envelope(job, args.requester, args.approver, key,
+        record = load_approval_record(args.approval_record, job)
+        envelope = mint_envelope(job, record["requester"],
+                                 record["approver"], key,
                                  ttl_seconds=args.ttl_hours * 3600)
         print(json.dumps(envelope, ensure_ascii=False, indent=2))
     else:

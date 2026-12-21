@@ -21,7 +21,9 @@ Safety contract (agreed in #jarvis-hq, 2026-12-20):
   failure. A plain revision-conflict 409 stays terminal. A job the
   owner cancelled in the UI while it was confirmed unapplied comes
   back as ``cancelled`` and is never applied on resend.
-- Phase 1 delivery: jobs may arrive as signed approval envelopes
+- Envelope verification stage only: authenticated delivery transport
+  and receipt return are a separate follow-up. Jobs may arrive as
+  signed approval envelopes
   (studio/job_envelope.py) over an untrusted channel such as a Slack
   thread. The channel text is never authority; the runner verifies
   the HMAC signature, the approval binding (requester, project,
@@ -96,6 +98,27 @@ def write_receipt(receipts, receipt):
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
+    return target, True
+
+
+def write_rejected(receipts, record, source_digest):
+    """Write a rejection record separate from formal receipts.
+
+    A rejection must never occupy receipts/<job_id>.json: a later valid
+    job with the same job_id (re-approved after expiry, fixed edits)
+    has to be able to apply and write the formal receipt.
+    """
+    folder = Path(receipts) / "rejected"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / (record["job_id"] + ".json")
+    if target.exists():
+        prior = _read_json(target)
+        if prior.get("source_digest") == source_digest:
+            return target, False
+    data = {**record, "source_digest": source_digest}
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+    os.replace(tmp, target)
     return target, True
 
 
@@ -221,17 +244,30 @@ def run_once(inbox, receipts, allowlist, client, now=None, key=None,
         if path.name.endswith(".attempt.json"):
             continue
         approval = None
+        expired_job = None
         try:
             raw = path.read_bytes()
             if len(raw) > MAX_JOB_BYTES:
                 raise ValueError("작업 파일은 64KiB 이하여야 합니다.")
             parsed = json.loads(raw)
-            from studio.job_envelope import is_envelope, verify_envelope
+            from studio.job_envelope import (ExpiredEnvelopeError,
+                                             authenticate_envelope,
+                                             is_envelope, verify_envelope)
             if is_envelope(parsed):
                 if key is None:
                     raise ValueError("서명된 봉투인데 검증 키가 없습니다(--key-file).")
-                job = verify_envelope(parsed, key, now=now)
-                approval = parsed["approval"]
+                try:
+                    job = verify_envelope(parsed, key, now=now)
+                except ExpiredEnvelopeError:
+                    # Authentic but expired: never apply. Query-only
+                    # recovery of an already-applied receipt below.
+                    expired_job = validate_job(
+                        authenticate_envelope(parsed, key, now=now,
+                                              check_expiry=False), allowlist)
+                    approval = parsed["approval"]
+                    job = expired_job
+                else:
+                    approval = parsed["approval"]
             elif require_envelope:
                 raise ValueError("서명 없는 작업은 거부됩니다. 승인 봉투가 필요합니다.")
             job = validate_job(job if approval is not None else parsed,
@@ -248,11 +284,39 @@ def run_once(inbox, receipts, allowlist, client, now=None, key=None,
             except Exception:
                 pass
             receipt = {"job_id": stem, "status": "rejected", "error": str(exc)}
-            _, created = write_receipt(receipts, receipt)
+            source = hashlib.sha256(path.read_bytes()).hexdigest() \
+                if path.exists() else stem
+            _, created = write_rejected(receipts, receipt, source)
             if created:
                 out.append(receipt)
             continue
         digest = job_digest(job)
+        if expired_job is not None:
+            # Query-only: recover a formal receipt if Studio's ledger
+            # says this job already applied before expiry. Never edit.
+            existing = receipts / (job["job_id"] + ".json")
+            if existing.exists():
+                continue
+            try:
+                recovered = _recover_applied(client, job)
+            except Exception:
+                recovered = None
+            if recovered is not None:
+                if approval is not None:
+                    recovered = {**recovered, "approval": {
+                        k: approval.get(k) for k in
+                        ("requester", "approver", "expires_at")}}
+                _, created = write_receipt(receipts, recovered)
+                if created:
+                    out.append(recovered)
+            else:
+                receipt = {"job_id": job["job_id"], "status": "rejected",
+                           "error": "만료된 승인입니다. 새로 승인받아 주세요."}
+                source = hashlib.sha256(path.read_bytes()).hexdigest()
+                _, created = write_rejected(receipts, receipt, source)
+                if created:
+                    out.append(receipt)
+            continue
         existing = receipts / (job["job_id"] + ".json")
         ambiguous = _attempt_path(receipts, job["job_id"]).exists()
         if existing.exists():
