@@ -15,9 +15,19 @@ Safety contract (agreed in #jarvis-hq, 2026-12-20):
 - job_id is idempotent: a receipt is written atomically, and a job whose
   receipt already exists is never applied twice. Success is only the
   receipt carrying the applied revision returned by Studio.
+- Transient failures (Studio down, timeout, HTTP 5xx) never write a
+  terminal receipt: an attempt record with backoff is kept and the job
+  is retried after Studio recovers. A lost response is ambiguous, so
+  before any re-apply the runner asks Studio's job ledger
+  (GET /api/tools/job-result) whether this job_id already applied and
+  recovers that applied revision instead of editing twice. Only
+  permanent failures (bad edit, revision conflict, other HTTP 4xx)
+  get a terminal "failed" receipt. Terminal "failed" receipts left by
+  older versions for transient-looking errors are retried the same way.
 """
 import argparse
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -25,6 +35,7 @@ import re
 import sys
 import tempfile
 import time
+from urllib.error import HTTPError, URLError
 
 JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,59}")
@@ -76,20 +87,99 @@ def write_receipt(receipts, receipt):
     return target, True
 
 
-def run_once(inbox, receipts, allowlist, client):
-    """Apply every new job in inbox once. Return a list of receipts."""
+TRANSIENT_MARKERS = ("connection refused", "timed out", "timeout",
+                     "urlopen error", "temporarily unavailable",
+                     "connection reset", "broken pipe", "eof occurred",
+                     "적용된 revision을 반환하지 않았습니다")
+
+
+def is_transient(exc):
+    """True when retrying later can succeed (Studio down / 5xx / lost reply)."""
+    if isinstance(exc, HTTPError):
+        return exc.code in (408, 429) or exc.code >= 500
+    if isinstance(exc, (URLError, TimeoutError, ConnectionError)):
+        return True
+    if isinstance(exc, OSError):
+        return True
+    return False
+
+
+def _legacy_transient(prior):
+    if prior.get("status") != "failed":
+        return False
+    error = str(prior.get("error", "")).lower()
+    return any(marker in error for marker in TRANSIENT_MARKERS)
+
+
+def _attempt_path(receipts, job_id):
+    return Path(receipts) / (job_id + ".attempt.json")
+
+
+def _read_json(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_attempt(receipts, job, error, now):
+    path = _attempt_path(receipts, job["job_id"])
+    prior = _read_json(path)
+    attempts = int(prior.get("attempts", 0)) + 1
+    backoff = min(300.0, 5.0 * (2 ** min(attempts - 1, 6)))
+    record = {"job_id": job["job_id"], "status": "retrying",
+              "job_digest": job_digest(job),
+              "project": f'{job["kind"]}:{job["name"]}',
+              "attempts": attempts, "last_error": str(error)[:500],
+              "next_retry_at": now + backoff}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2))
+    os.replace(tmp, path)
+    return record
+
+
+def _recover_applied(client, job):
+    """Ask Studio's ledger; return an applied receipt or None.
+
+    None means the ledger has no applied record (unknown / prepared but
+    not saved), so applying (again) is safe: the server itself dedupes
+    by job_id. A ledger query failure also returns None only when the
+    job was never attempted; callers pass ambiguous=True handling.
+    """
+    query = getattr(client, "job_result", None)
+    if query is None:
+        return None
+    result = query(job["job_id"])  # may raise transient errors
+    if isinstance(result, dict) and result.get("job_status") == "applied" \
+            and result.get("applied_revision"):
+        if result.get("job_digest") not in (None, job_digest(job)):
+            raise ValueError("같은 job_id로 다른 작업이 이미 적용됐습니다.")
+        return {"job_id": job["job_id"], "status": "applied",
+                "job_digest": job_digest(job),
+                "project": f'{job["kind"]}:{job["name"]}',
+                "applied_revision": result["applied_revision"],
+                "recovered": True}
+    return None
+
+
+def run_once(inbox, receipts, allowlist, client, now=None):
+    """Apply every new job in inbox once. Return receipts/attempt records."""
     inbox, receipts = Path(inbox), Path(receipts)
+    now = time.time() if now is None else now
     out = []
     if not inbox.is_dir():
         return out
     for path in sorted(inbox.glob("*.json")):
+        if path.name.endswith(".attempt.json"):
+            continue
         try:
             raw = path.read_bytes()
             if len(raw) > MAX_JOB_BYTES:
                 raise ValueError("작업 파일은 64KiB 이하여야 합니다.")
             job = validate_job(json.loads(raw), allowlist)
         except (OSError, ValueError) as exc:
-            # Unparseable/unsafe jobs get a failed receipt keyed by file
+            # Unparseable/unsafe jobs get a rejected receipt keyed by file
             # stem when possible, so they are not retried forever.
             stem = path.stem if JOB_ID.fullmatch(path.stem) else "invalid-" + hashlib.sha256(path.name.encode()).hexdigest()[:16]
             receipt = {"job_id": stem, "status": "rejected", "error": str(exc)}
@@ -97,32 +187,78 @@ def run_once(inbox, receipts, allowlist, client):
             if created:
                 out.append(receipt)
             continue
+        digest = job_digest(job)
         existing = receipts / (job["job_id"] + ".json")
+        ambiguous = _attempt_path(receipts, job["job_id"]).exists()
         if existing.exists():
+            prior = _read_json(existing)
+            if prior.get("job_digest") not in (None, digest):
+                out.append({"job_id": job["job_id"], "status": "rejected",
+                            "error": "같은 job_id로 다른 작업이 이미 접수됐습니다."})
+                continue
+            if not _legacy_transient(prior):
+                continue  # terminal receipt: never apply twice
+            # Older versions terminally failed transient errors; reopen.
+            ambiguous = True
+            existing.unlink()
+        attempt = _read_json(_attempt_path(receipts, job["job_id"]))
+        if attempt.get("next_retry_at", 0) > now:
+            continue  # backoff: Studio was down moments ago
+        if ambiguous:
+            # A previous attempt may have applied while its response was
+            # lost. Recover from the ledger instead of editing twice.
             try:
-                prior = json.loads(existing.read_text())
-            except (OSError, ValueError):
-                prior = {}
-            if prior.get("job_digest") not in (None, job_digest(job)):
-                receipt = {"job_id": job["job_id"], "status": "rejected",
-                           "error": "같은 job_id로 다른 작업이 이미 접수됐습니다."}
-                out.append(receipt)
-            continue  # idempotent: never apply twice
+                recovered = _recover_applied(client, job)
+            except Exception as exc:
+                if is_transient(exc):
+                    out.append(_write_attempt(receipts, job, exc, now))
+                    continue
+                recovered = None
+            if recovered is not None:
+                _, created = write_receipt(receipts, recovered)
+                _attempt_path(receipts, job["job_id"]).unlink(missing_ok=True)
+                if created:
+                    out.append(recovered)
+                continue
         try:
-            result = client.edit_project(job["kind"], job["name"], job["revision"], job["edits"])
-            receipt = {"job_id": job["job_id"], "status": "applied",
-                       "job_digest": job_digest(job),
-                       "project": f'{job["kind"]}:{job["name"]}',
-                       "applied_revision": result.get("revision"),
-                       "editor": result.get("editor")}
-            if not receipt["applied_revision"]:
-                receipt.update(status="failed", error="스튜디오가 적용된 revision을 반환하지 않았습니다.")
-        except Exception as exc:  # revision conflict, server down, bad edit
+            if "job_id" in inspect.signature(client.edit_project).parameters:
+                result = client.edit_project(job["kind"], job["name"],
+                                             job["revision"], job["edits"],
+                                             job_id=job["job_id"],
+                                             job_digest=digest)
+            else:  # older/fake clients without the job contract
+                result = client.edit_project(job["kind"], job["name"],
+                                             job["revision"], job["edits"])
+            if not result.get("revision"):
+                # Applied-or-not is unknown without a revision: ask the
+                # ledger now, otherwise retry later (never terminal).
+                recovered = None
+                try:
+                    recovered = _recover_applied(client, job)
+                except Exception:
+                    recovered = None
+                if recovered is None:
+                    out.append(_write_attempt(
+                        receipts, job,
+                        "스튜디오가 적용된 revision을 반환하지 않았습니다.", now))
+                    continue
+                receipt = recovered
+            else:
+                receipt = {"job_id": job["job_id"], "status": "applied",
+                           "job_digest": digest,
+                           "project": f'{job["kind"]}:{job["name"]}',
+                           "applied_revision": result["revision"],
+                           "editor": result.get("editor")}
+        except Exception as exc:
+            if is_transient(exc):
+                out.append(_write_attempt(receipts, job, exc, now))
+                continue
             receipt = {"job_id": job["job_id"], "status": "failed",
-                       "job_digest": job_digest(job),
+                       "job_digest": digest,
                        "project": f'{job["kind"]}:{job["name"]}',
                        "error": str(exc)[:500]}
         _, created = write_receipt(receipts, receipt)
+        _attempt_path(receipts, job["job_id"]).unlink(missing_ok=True)
         if created:
             out.append(receipt)
     return out

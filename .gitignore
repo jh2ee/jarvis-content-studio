@@ -61,3 +61,5 @@ captures/
 .vscode/
 
 repo-recreate/
+.node-env.sh
+studio/.job-ledger.json

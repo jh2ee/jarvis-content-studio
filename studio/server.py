@@ -26,6 +26,96 @@ JOBS = {}
 JOB_SEQ = [0]
 LOCK = threading.Lock()
 PROJECT_LOCK = threading.Lock()
+# Applied-job ledger for the outbound runner: lets a job whose response
+# was lost be recovered by job_id instead of applied twice. Written
+# "prepared" (with the deterministic applied revision) before the
+# manuscript save and "applied" after, so a crash in between is still
+# decidable by comparing the manuscript revision to both values.
+JOB_LEDGER = os.path.join(ROOT, ".job-ledger.json")
+JOB_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
+
+
+def _ledger_read():
+    try:
+        with open(JOB_LEDGER, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _ledger_write(data):
+    tmp = JOB_LEDGER + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, JOB_LEDGER)
+
+
+def job_ledger_entry(job_id):
+    return _ledger_read().get(job_id)
+
+
+def apply_job_revision(path, expected, update, job_id, job_digest, project):
+    """Apply one runner job at most once. Returns (status, payload).
+
+    Same job_id + same digest after a lost response returns the recorded
+    applied revision without re-editing, including when the crash hit
+    between the manuscript save and the ledger finalize (state
+    "prepared" + manuscript already at applied_revision), or between
+    the ledger prepare and the save (manuscript still at expected).
+    """
+    if not isinstance(expected, str) or not agent_edit.REVISION.fullmatch(expected):
+        return 400, {"error": "프로젝트를 먼저 불러오고 현재 버전으로 저장하세요."}
+    if not isinstance(job_id, str) or not JOB_ID_RE.fullmatch(job_id):
+        return 400, {"error": "job_id 형식이 잘못됐습니다."}
+    if not isinstance(job_digest, str) or not agent_edit.REVISION.fullmatch(job_digest):
+        return 400, {"error": "job_digest 형식이 잘못됐습니다."}
+    with PROJECT_LOCK:
+        ledger = _ledger_read()
+        entry = ledger.get(job_id)
+        try:
+            with open(path, encoding="utf-8") as f:
+                previous = f.read()
+        except FileNotFoundError:
+            return 404, {"error": "no manuscript"}
+        current = agent_edit.revision(previous)
+        if entry is not None:
+            if entry.get("job_digest") != job_digest or entry.get("project") != project:
+                return 409, {"error": "같은 job_id로 다른 작업이 이미 접수됐습니다.",
+                             "job_status": "conflict"}
+            if current == entry.get("applied_revision"):
+                if entry.get("state") != "applied":
+                    entry["state"] = "applied"
+                    _ledger_write(ledger)
+                return 200, {"ok": True, "revision": entry["applied_revision"],
+                             "job_status": "applied", "recovered": True}
+            if not (entry.get("state") == "prepared"
+                    and current == entry.get("expected_revision") == expected):
+                return 409, {"error": "작업 원장과 현재 원고가 어긋납니다. 다시 열어 확인하세요.",
+                             "job_status": entry.get("state"),
+                             "applied_revision": entry.get("applied_revision")}
+            # Prepared but never saved: fall through and apply now.
+        elif current != expected:
+            return 409, {"error": "다른 편집이 먼저 저장됐습니다. 다시 열어 변경을 확인하세요."}
+        try:
+            text = update(previous)
+        except (TypeError, ValueError, RecursionError) as e:
+            return 400, {"error": str(e)}
+        applied = agent_edit.revision(text)
+        if entry is not None and applied != entry.get("applied_revision"):
+            return 409, {"error": "작업 원장의 적용 revision과 다릅니다.",
+                         "job_status": "conflict"}
+        ledger[job_id] = {"job_id": job_id, "job_digest": job_digest,
+                          "project": project, "expected_revision": expected,
+                          "applied_revision": applied, "state": "prepared"}
+        _ledger_write(ledger)
+        atomic_write(path, text)
+        ledger[job_id]["state"] = "applied"
+        _ledger_write(ledger)
+        return 200, {"ok": True, "backup": "최근 10개", "revision": applied,
+                     "job_status": "applied"}
 
 
 def safe_join(base, rel):
@@ -401,6 +491,30 @@ class H(BaseHTTPRequestHandler):
             if not p or not p.endswith(".md") or not os.path.isfile(p):
                 return self.send_json({"error": "not found"}, 404)
             return self.send_json({"path": rel, "text": open(p).read()})
+        if path == "/api/tools/job-result":
+            from urllib.parse import parse_qs
+            job_id = parse_qs(urlparse(self.path).query).get("job_id", [""])[0]
+            if not JOB_ID_RE.fullmatch(job_id):
+                return self.send_json({"error": "job_id 형식이 잘못됐습니다."}, 400)
+            entry = job_ledger_entry(job_id)
+            if entry is None:
+                return self.send_json({"job_id": job_id, "job_status": "unknown"}, 404)
+            # A prepared entry whose manuscript already reached the
+            # applied revision did apply; report it as such.
+            status = entry.get("state")
+            if status == "prepared":
+                kind, _, name = str(entry.get("project", "")).partition(":")
+                if kind in ("card", "reel") and agent_edit.SLUG.fullmatch(name):
+                    try:
+                        with open(self.project_path(kind, name), encoding="utf-8") as f:
+                            if agent_edit.revision(f.read()) == entry.get("applied_revision"):
+                                status = "applied"
+                    except OSError:
+                        pass
+            return self.send_json({"job_id": job_id, "job_status": status,
+                                   "job_digest": entry.get("job_digest"),
+                                   "project": entry.get("project"),
+                                   "applied_revision": entry.get("applied_revision")})
         if path == "/api/jobs":
             with LOCK:
                 snapshot = sorted(JOBS.values(), key=lambda j: -int(j["id"]))
@@ -470,6 +584,12 @@ class H(BaseHTTPRequestHandler):
             def update(text):
                 doc = agent_edit.apply_edits(json.loads(text), kind, body.get("edits"), REELS, os.path.dirname(project_path))
                 return json.dumps(doc, ensure_ascii=False, indent=2)
+            if body.get("job_id") is not None:
+                code, payload = apply_job_revision(
+                    project_path, body.get("revision"), update,
+                    body.get("job_id"), body.get("job_digest"),
+                    f"{kind}:{name}")
+                return self.send_json(payload, code)
             return self.save_revision(project_path, body.get("revision"), update)
         if path == "/api/agent/local-draft":
             try:

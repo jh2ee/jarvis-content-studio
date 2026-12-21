@@ -95,3 +95,176 @@ class DoctorTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TransientRetryTest(unittest.TestCase):
+    """dot PR #11 review: Studio down must not terminally skip a job."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.inbox = Path(self.tmp.name) / "inbox"
+        self.receipts = Path(self.tmp.name) / "receipts"
+        self.inbox.mkdir()
+        (self.inbox / "job-1.json").write_text(json.dumps(job(), ensure_ascii=False))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_connection_refused_then_recovery_applies_once(self):
+        from urllib.error import URLError
+
+        class FlakyClient:
+            def __init__(self):
+                self.calls = 0
+                self.applied = 0
+
+            def edit_project(self, kind, name, revision, edits, job_id=None, job_digest=None):
+                self.calls += 1
+                if self.calls == 1:
+                    raise URLError(ConnectionRefusedError(111, "Connection refused"))
+                self.applied += 1
+                return {"revision": "b" * 64}
+
+            def job_result(self, job_id):
+                return {"job_id": job_id, "job_status": "unknown"}
+
+        client = FlakyClient()
+        out = remote_runner.run_once(self.inbox, self.receipts, {"reel:demo"}, client, now=1000.0)
+        self.assertEqual(out[0]["status"], "retrying")
+        self.assertFalse((self.receipts / "job-1.json").exists())  # no terminal receipt
+        # Backoff: an immediate poll does not hammer a down Studio.
+        self.assertEqual(remote_runner.run_once(
+            self.inbox, self.receipts, {"reel:demo"}, client, now=1001.0), [])
+        self.assertEqual(client.calls, 1)
+        # Studio recovers: same job applies, exactly once.
+        out = remote_runner.run_once(self.inbox, self.receipts, {"reel:demo"}, client, now=2000.0)
+        self.assertEqual(out[0]["status"], "applied")
+        self.assertEqual(client.applied, 1)
+        self.assertEqual(remote_runner.run_once(
+            self.inbox, self.receipts, {"reel:demo"}, client, now=3000.0), [])
+        self.assertEqual(client.applied, 1)
+
+    def test_lost_response_recovers_from_ledger_without_reapplying(self):
+        from urllib.error import URLError
+
+        class LostReplyClient:
+            def __init__(self):
+                self.edit_calls = 0
+
+            def edit_project(self, kind, name, revision, edits, job_id=None, job_digest=None):
+                self.edit_calls += 1
+                raise URLError(TimeoutError("timed out"))  # applied, reply lost
+
+            def job_result(self, job_id):
+                return {"job_id": job_id, "job_status": "applied",
+                        "applied_revision": "c" * 64,
+                        "job_digest": remote_runner.job_digest(job())}
+
+        client = LostReplyClient()
+        out = remote_runner.run_once(self.inbox, self.receipts, {"reel:demo"}, client, now=1000.0)
+        self.assertEqual(out[0]["status"], "retrying")
+        out = remote_runner.run_once(self.inbox, self.receipts, {"reel:demo"}, client, now=2000.0)
+        self.assertEqual(out[0]["status"], "applied")
+        self.assertTrue(out[0]["recovered"])
+        self.assertEqual(out[0]["applied_revision"], "c" * 64)
+        self.assertEqual(client.edit_calls, 1)  # never edited twice
+
+    def test_legacy_terminal_failed_transient_receipt_is_retried(self):
+        self.receipts.mkdir()
+        (self.receipts / "job-1.json").write_text(json.dumps({
+            "job_id": "job-1", "status": "failed",
+            "job_digest": remote_runner.job_digest(job()),
+            "error": "<urlopen error [Errno 111] Connection refused>"}))
+        client = FakeClient()
+        out = remote_runner.run_once(self.inbox, self.receipts, {"reel:demo"}, client, now=1000.0)
+        self.assertEqual(out[0]["status"], "applied")
+        self.assertEqual(len(client.calls), 1)
+
+    def test_http_409_is_terminal_failed(self):
+        from urllib.error import HTTPError
+
+        class ConflictClient:
+            def __init__(self):
+                self.calls = 0
+
+            def edit_project(self, kind, name, revision, edits, job_id=None, job_digest=None):
+                self.calls += 1
+                raise HTTPError("http://127.0.0.1", 409, "conflict", None, None)
+
+        client = ConflictClient()
+        out = remote_runner.run_once(self.inbox, self.receipts, {"reel:demo"}, client, now=1000.0)
+        self.assertEqual(out[0]["status"], "failed")
+        self.assertEqual(remote_runner.run_once(
+            self.inbox, self.receipts, {"reel:demo"}, client, now=2000.0), [])
+        self.assertEqual(client.calls, 1)
+
+
+class JobLedgerTest(unittest.TestCase):
+    """Server ledger: crash between save and finalize stays decidable."""
+
+    def setUp(self):
+        from studio import agent_edit, server
+        self.server, self.agent_edit = server, agent_edit
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = str(Path(self.tmp.name) / "demo.json")
+        Path(self.path).write_text('{"scenes": []}')
+        self.expected = agent_edit.revision('{"scenes": []}')
+        self.old_ledger = server.JOB_LEDGER
+        server.JOB_LEDGER = str(Path(self.tmp.name) / "ledger.json")
+        self.updates = 0
+
+    def tearDown(self):
+        self.server.JOB_LEDGER = self.old_ledger
+        self.tmp.cleanup()
+
+    def update(self, text):
+        self.updates += 1
+        return '{"scenes": [{"caption": "새 자막"}]}'
+
+    def apply(self):
+        return self.server.apply_job_revision(
+            self.path, self.expected, self.update, "job-1", "d" * 64, "reel:demo")
+
+    def test_reapply_same_job_recovers_without_second_edit(self):
+        code, payload = self.apply()
+        self.assertEqual((code, payload["job_status"]), (200, "applied"))
+        code, payload = self.apply()  # lost response, runner retries
+        self.assertEqual(code, 200)
+        self.assertTrue(payload["recovered"])
+        self.assertEqual(self.updates, 1)
+
+    def test_crash_after_save_before_finalize_is_applied(self):
+        code, payload = self.apply()
+        ledger = json.loads(Path(self.server.JOB_LEDGER).read_text())
+        ledger["job-1"]["state"] = "prepared"  # crash before finalize
+        Path(self.server.JOB_LEDGER).write_text(json.dumps(ledger))
+        code, payload = self.apply()
+        self.assertEqual((code, payload["job_status"]), (200, "applied"))
+        self.assertEqual(self.updates, 1)
+
+    def test_crash_after_prepare_before_save_applies_on_retry(self):
+        applied_text = '{"scenes": [{"caption": "새 자막"}]}'
+        Path(self.server.JOB_LEDGER).write_text(json.dumps({"job-1": {
+            "job_id": "job-1", "job_digest": "d" * 64, "project": "reel:demo",
+            "expected_revision": self.expected,
+            "applied_revision": self.agent_edit.revision(applied_text),
+            "state": "prepared"}}))
+        code, payload = self.apply()
+        self.assertEqual((code, payload["job_status"]), (200, "applied"))
+        self.assertEqual(Path(self.path).read_text(), applied_text)
+
+    def test_same_job_id_different_digest_conflicts(self):
+        self.apply()
+        code, payload = self.server.apply_job_revision(
+            self.path, self.expected, self.update, "job-1", "e" * 64, "reel:demo")
+        self.assertEqual(code, 409)
+        self.assertEqual(self.updates, 1)
+
+
+class SetupScriptOrderTest(unittest.TestCase):
+    def test_npm_checked_after_node_selection_and_env_persisted(self):
+        root = Path(__file__).resolve().parents[2]
+        script = (root / "scripts" / "setup.sh").read_text()
+        self.assertLess(script.index("nvm use"), script.index("command -v npm"))
+        self.assertIn(".node-env.sh", script)
+        self.assertIn('source .node-env.sh', script)
