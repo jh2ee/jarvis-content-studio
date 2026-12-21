@@ -6,12 +6,10 @@ to this repository.
 
 ## Fresh-clone setup and render
 
+From the repository root, follow [environment setup](../../ENVIRONMENT.md):
+
 ```bash
-cd reels-pipeline
-npm install
-python3 scripts/make_sfx.py   # synthesizes public/sfx/*.wav + BGM (needs numpy)
-python3 scripts/validate.py examples/demo.json
-npx remotion render src/index.ts demo out/demo.mp4
+bash scripts/setup.sh --render
 ```
 
 Verified 2026-12-20 from a clean source copy (existing node_modules reused;

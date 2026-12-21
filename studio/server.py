@@ -7,6 +7,7 @@
 의존성: Python 표준 라이브러리만.
 """
 import argparse, json, mimetypes, os, re, subprocess, sys, threading, time
+from importlib.util import find_spec
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
@@ -302,9 +303,8 @@ class H(BaseHTTPRequestHandler):
         if path == "/editor":
             return self.send_file(os.path.join(ROOT, "editor.html"))
         if path == "/api/health":
-            fw = os.path.join(AGENT, ".venv-fw", "bin", "python")
             return self.send_json({"ok": True,
-                "align_available": os.path.exists(fw),
+                "align_available": find_spec("faster_whisper") is not None,
                 "projects": {"cards": len(list_cards()),
                              "reels": len(list_reels()["examples"])}})
         if path == "/api/overview":
@@ -415,11 +415,10 @@ class H(BaseHTTPRequestHandler):
             name = self.body_json().get("example", "")
             if not re.match(r"^[\w.-]+$", name):
                 return self.send_json({"error": "bad name"}, 400)
-            fw = os.path.join(AGENT, ".venv-fw", "bin", "python")
-            if not os.path.exists(fw):
-                return self.send_json({"error": "faster-whisper venv 없음 (.venv-fw)"}, 503)
+            if find_spec("faster_whisper") is None:
+                return self.send_json({"error": "faster-whisper 미설치 (bash scripts/setup.sh --align)"}, 503)
             job = run_job(f"자막 정렬 {name}",
-                          [fw, "scripts/align_manuscript.py",
+                          [sys.executable, "scripts/align_manuscript.py",
                            f"examples/{name}.json",
                            "--out", f"out/{name}-aligned.json"], REELS)
             return self.send_json(job)
