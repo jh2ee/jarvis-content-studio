@@ -52,6 +52,7 @@ class FakeAudioSegment:
 
 class FakeScriptFile:
     omit_paths = False
+    on_dump = None
 
     def __init__(self, width, height, fps):
         self.width = width
@@ -67,6 +68,8 @@ class FakeScriptFile:
         self.segments.append((track, segment))
 
     def dump(self, path):
+        if type(self).on_dump is not None:
+            type(self).on_dump()
         materials = []
         texts = []
         for track, segment in self.segments:
@@ -108,6 +111,8 @@ class ExportCapCutTest(unittest.TestCase):
         self.out_parent.mkdir()
         self.out = self.out_parent / "dummy"
         FakeScriptFile.omit_paths = False
+        FakeScriptFile.on_dump = None
+        self.addCleanup(setattr, FakeScriptFile, "on_dump", None)
 
     def write_asset(self, ref, content):
         path = self.asset_root / ref
@@ -420,6 +425,76 @@ class ExportCapCutTest(unittest.TestCase):
                         replace_existing=True,
                     )
                 self.assert_existing_draft_preserved(sentinel)
+
+    def test_folder_created_during_render_is_preserved(self):
+        # 초기 검증 시 없던 출력 폴더가 생성 도중 생기면, 기본값과
+        # 명시적 교체 옵션 모두에서 그 폴더를 삭제하지 않아야 한다.
+        self.write_asset("cover.png", b"cover")
+        project = self.project(
+            [{"dur": 1, "caption": "자막", "media": {"src": "cover.png"}}]
+        )
+        for replace in (False, True):
+            with self.subTest(replace_existing=replace):
+                out = self.out_parent / f"raced-{replace}"
+
+                def create_user_folder(out=out):
+                    out.mkdir()
+                    (out / "user-note.txt").write_text(
+                        "생성 도중 생긴 사용자 파일", encoding="utf-8"
+                    )
+
+                FakeScriptFile.on_dump = create_user_folder
+                with self.assertRaisesRegex(
+                    export_capcut.AssetExportError, "생성 도중 출력 위치가 새로"
+                ):
+                    export_capcut.export_project(
+                        project, out,
+                        asset_root=self.asset_root, cc=fake_cc(),
+                        replace_existing=replace,
+                    )
+                self.assertEqual(
+                    (out / "user-note.txt").read_text(encoding="utf-8"),
+                    "생성 도중 생긴 사용자 파일",
+                )
+                leftovers = [
+                    path.name
+                    for path in self.out_parent.iterdir()
+                    if path.name.startswith(f".raced-{replace}.")
+                ]
+                self.assertEqual(leftovers, [])
+
+    def test_owned_draft_swapped_during_render_is_preserved(self):
+        # 교체가 허용된 기존 draft가 생성 도중 다른 폴더로 바뀌면
+        # 동일성 검사가 이를 잡아 새 폴더를 삭제하지 않아야 한다.
+        import shutil
+
+        self.write_asset("cover.png", b"cover")
+        self.make_existing_draft()
+
+        def swap_folder():
+            shutil.rmtree(self.out)
+            self.out.mkdir()
+            (self.out / "user-note.txt").write_text(
+                "바뀐 폴더의 사용자 파일", encoding="utf-8"
+            )
+
+        FakeScriptFile.on_dump = swap_folder
+        with self.assertRaisesRegex(
+            export_capcut.AssetExportError, "폴더가 바뀌었습니다"
+        ):
+            export_capcut.export_project(
+                self.project(
+                    [{"dur": 1, "caption": "자막",
+                      "media": {"src": "cover.png"}}]
+                ),
+                self.out,
+                asset_root=self.asset_root, cc=fake_cc(),
+                replace_existing=True,
+            )
+        self.assertEqual(
+            (self.out / "user-note.txt").read_text(encoding="utf-8"),
+            "바뀐 폴더의 사용자 파일",
+        )
 
     def test_truncated_hash_collision_is_not_silently_reused(self):
         self.write_asset("a/cover.png", b"first")

@@ -24,6 +24,8 @@ CapCut 데스크톱에서 열어 손으로 다듬을 수 있는 draft로 내보�
     이 exporter가 만든 draft(소유 식별 파일 보유)이고 명시적 교체
     옵션(--replace / replace_existing=True)을 준 경우에만 교체한다.
     임의의 기존 폴더(사용자 편집 draft 포함)는 삭제하지 않는다.
+    생성 도중 출력 위치가 새로 생기거나 다른 폴더로 바뀌면 최종 교체
+    단계에서 다시 검사해 실패하고, 그 폴더를 그대로 보존한다.
   - bgm은 유효한 오디오 상대 경로이거나, 미사용 설정
     (null 또는 {"mode": "none"|"external", "note": "..."})이어야 한다.
     그 외 값(잘못된 확장자·경로 탈출·설명 문자열 등)은 실패한다.
@@ -35,6 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -215,9 +218,26 @@ def _is_exporter_owned(final: Path) -> bool:
     return isinstance(data, dict) and data.get("exporter") == EXPORTER_ID
 
 
+def _directory_identity(path: Path) -> tuple[int, int] | None:
+    """폴더 동일성 토큰(장치+inode). 없거나 폴더가 아니면 None."""
+    try:
+        stat = path.lstat()
+    except FileNotFoundError:
+        return None
+    if path.is_symlink() or not path.is_dir():
+        return None
+    return (stat.st_dev, stat.st_ino)
+
+
 def _prepare_final_out(
     outdir: str | Path, asset_root: Path, replace_existing: bool = False
-) -> Path:
+) -> tuple[Path, tuple[int, int] | None]:
+    """출력 위치를 검증하고 (최종 경로, 초기 동일성 토큰)을 반환한다.
+
+    토큰이 None이면 시작 시점에 없던 신규 경로, 아니면 교체가 허용된
+    기존 exporter draft의 동일성이다. 최종 교체 단계에서 이 토큰과
+    대조해 생성 도중 생기거나 바뀐 폴더를 삭제하지 않는다.
+    """
     requested = Path(outdir).expanduser()
     if requested.name in {"", ".", ".."}:
         raise AssetExportError(f"draft 출력 폴더 이름이 올바르지 않습니다: {outdir!r}")
@@ -237,6 +257,7 @@ def _prepare_final_out(
         raise AssetExportError("draft 출력 위치가 심볼릭 링크입니다. 실제 폴더를 지정하세요.")
     if final.exists() and not final.is_dir():
         raise AssetExportError("draft 출력 위치에 폴더가 아닌 파일이 이미 있습니다.")
+    identity = _directory_identity(final)
     if final.exists():
         if not replace_existing:
             raise AssetExportError(
@@ -248,25 +269,80 @@ def _prepare_final_out(
                 "기존 폴더에 exporter 소유 식별 파일이 없어 교체하지 않습니다. "
                 f"사용자 파일 보호를 위해 신규 경로를 지정하세요: {final}"
             )
-    return final
+    return final, identity
 
 
-def _publish_directory(temp_dir: Path, final: Path) -> None:
-    """완성된 임시 draft로 기존 draft를 교체한다.
+def _publish_directory(
+    temp_dir: Path,
+    final: Path,
+    replace_existing: bool = False,
+    expected_identity: tuple[int, int] | None = None,
+) -> None:
+    """완성된 임시 draft를 최종 위치에 게시한다.
 
-    교체 도중 실패하면 기존 draft를 원래 위치로 되돌린다.
+    초기 검증 이후 생성 도중 출력 위치가 새로 생기거나 다른 폴더로
+    바뀌었으면 삭제하지 않고 실패한다. 교체가 허용된 기존 draft도
+    동일성 토큰과 소유 식별이 초기 상태와 같을 때만 교체한다.
     """
-    if not final.exists():
-        temp_dir.replace(final)
+    if expected_identity is None:
+        # 시작 시점에 없던 신규 경로다. 그 사이 무엇이든 생겼으면
+        # 명시적 교체 옵션이 있어도 건드리지 않는다.
+        if final.is_symlink() or final.exists():
+            raise AssetExportError(
+                "draft 생성 도중 출력 위치가 새로 생겼습니다. "
+                f"사용자 파일 보호를 위해 교체하지 않습니다: {final}"
+            )
+        try:
+            os.rename(temp_dir, final)
+        except OSError as exc:
+            # 검사와 rename 사이 경쟁에서도 비어 있지 않은 기존 폴더는
+            # rename이 거부하므로 삭제 없이 실패로 바꿔 알린다.
+            raise AssetExportError(
+                f"draft 출력 위치가 생성 도중 바뀌어 게시하지 않았습니다: {final}"
+            ) from exc
         return
+
+    if not replace_existing:
+        raise AssetExportError(
+            "기존 draft 교체 권한이 없어 게시하지 않습니다: " f"{final}"
+        )
+    if (
+        _directory_identity(final) != expected_identity
+        or not _is_exporter_owned(final)
+    ):
+        raise AssetExportError(
+            "draft 생성 도중 출력 위치의 폴더가 바뀌었습니다. "
+            f"사용자 파일 보호를 위해 교체하지 않습니다: {final}"
+        )
 
     backup = Path(tempfile.mkdtemp(prefix=f".{final.name}.backup-", dir=final.parent))
     backup.rmdir()
-    final.replace(backup)
+    os.rename(final, backup)
     try:
-        temp_dir.replace(final)
+        if (
+            _directory_identity(backup) != expected_identity
+            or not _is_exporter_owned(backup)
+        ):
+            raise AssetExportError(
+                "교체 직전 출력 폴더 동일성이 달라 게시를 중단했습니다: "
+                f"{final}"
+            )
+        if final.is_symlink() or final.exists():
+            raise AssetExportError(
+                "draft 교체 도중 출력 위치가 새로 생겼습니다. "
+                f"사용자 파일 보호를 위해 교체하지 않습니다: {final}"
+            )
+        os.rename(temp_dir, final)
     except Exception:
-        backup.replace(final)
+        # 원래 폴더를 되돌릴 수 있을 때만 복원한다. 그 사이 새 폴더가
+        # 생겼다면 둘 다 보존하고 백업 위치를 오류에 남긴다.
+        if not final.exists() and not final.is_symlink():
+            os.rename(backup, final)
+        else:
+            raise AssetExportError(
+                "draft 교체에 실패했고 기존 draft를 "
+                f"{backup}에 보존했습니다. 출력 위치를 확인하세요: {final}"
+            )
         raise
     shutil.rmtree(backup)
 
@@ -351,7 +427,9 @@ def export_project(
         import pycapcut as cc  # 지연 import: 경로 검증 테스트에 불필요하다.
 
     bgm_kind, bgm_value = _bgm_plan(proj)
-    final = _prepare_final_out(outdir, asset_root, replace_existing)
+    final, expected_identity = _prepare_final_out(
+        outdir, asset_root, replace_existing
+    )
     temp_dir = Path(tempfile.mkdtemp(prefix=f".{final.name}.tmp-", dir=final.parent))
     try:
         temp_assets = temp_dir / "assets"
@@ -441,7 +519,11 @@ def export_project(
             json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
-        _publish_directory(temp_dir, final)
+        _publish_directory(
+            temp_dir, final,
+            replace_existing=replace_existing,
+            expected_identity=expected_identity,
+        )
     except Exception:
         if temp_dir.exists():
             shutil.rmtree(temp_dir)
