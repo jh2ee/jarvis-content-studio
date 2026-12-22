@@ -20,6 +20,13 @@ CapCut 데스크톱에서 열어 손으로 다듬을 수 있는 draft로 내보�
     ``..``, 허용 루트 밖을 가리키는 심볼릭 링크는 거부한다.
   - 새 draft는 같은 부모 폴더의 임시 폴더에서 완성한 뒤 교체한다.
     검증·복사·생성 중 실패하면 기존 정상 draft를 덮어쓰지 않는다.
+  - 출력 위치는 기본적으로 신규 경로만 허용한다. 이미 있는 폴더는
+    이 exporter가 만든 draft(소유 식별 파일 보유)이고 명시적 교체
+    옵션(--replace / replace_existing=True)을 준 경우에만 교체한다.
+    임의의 기존 폴더(사용자 편집 draft 포함)는 삭제하지 않는다.
+  - bgm은 유효한 오디오 상대 경로이거나, 미사용 설정
+    (null 또는 {"mode": "none"|"external", "note": "..."})이어야 한다.
+    그 외 값(잘못된 확장자·경로 탈출·설명 문자열 등)은 실패한다.
 
 주의: CapCut 최신 버전은 draft를 암호화할 수 있어 템플릿 재읽기는 제한될 수
 있고, 생성 draft 열기/내보내기는 CapCut 데스크톱에서 실기기로 검증해야 한다.
@@ -39,6 +46,8 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSET_ROOT = ROOT / "public"
 SEC = 1_000_000
 AUDIO_SUFFIXES = {".aac", ".flac", ".m4a", ".mp3", ".ogg", ".wav"}
+EXPORTER_MARKER = ".jarvis-capcut-exporter.json"
+EXPORTER_ID = "jarvis-content-studio/export_capcut"
 TRANSITION_MAP = {  # 우리 전환 문법 -> CapCut 전환 이름(근사)
     "flash": "Flash", "glitch": "Signal_Glitch_2", "slide": "Corner_Slide",
     "zoom-punch": "Snap_Zoom", "whip": "Whip_Tear",
@@ -197,7 +206,18 @@ def rewrite_draft_paths(draft_path: Path, path_map: dict[str, str], temp_dir: Pa
     replacement.replace(draft_path)
 
 
-def _prepare_final_out(outdir: str | Path, asset_root: Path) -> Path:
+def _is_exporter_owned(final: Path) -> bool:
+    marker = final / EXPORTER_MARKER
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return isinstance(data, dict) and data.get("exporter") == EXPORTER_ID
+
+
+def _prepare_final_out(
+    outdir: str | Path, asset_root: Path, replace_existing: bool = False
+) -> Path:
     requested = Path(outdir).expanduser()
     if requested.name in {"", ".", ".."}:
         raise AssetExportError(f"draft 출력 폴더 이름이 올바르지 않습니다: {outdir!r}")
@@ -217,6 +237,17 @@ def _prepare_final_out(outdir: str | Path, asset_root: Path) -> Path:
         raise AssetExportError("draft 출력 위치가 심볼릭 링크입니다. 실제 폴더를 지정하세요.")
     if final.exists() and not final.is_dir():
         raise AssetExportError("draft 출력 위치에 폴더가 아닌 파일이 이미 있습니다.")
+    if final.exists():
+        if not replace_existing:
+            raise AssetExportError(
+                "draft 출력 폴더가 이미 있습니다. 기본은 신규 경로만 허용합니다. "
+                f"기존 exporter draft를 교체하려면 명시적 교체 옵션을 주세요: {final}"
+            )
+        if not _is_exporter_owned(final):
+            raise AssetExportError(
+                "기존 폴더에 exporter 소유 식별 파일이 없어 교체하지 않습니다. "
+                f"사용자 파일 보호를 위해 신규 경로를 지정하세요: {final}"
+            )
     return final
 
 
@@ -278,6 +309,34 @@ def _sfx_ref(cue: Any, context: str) -> str:
     return f"sfx/{name}.wav"
 
 
+def _bgm_plan(proj: dict[str, Any]) -> tuple[str, str | None]:
+    """bgm 값을 (종류, 값)으로 구분한다. 애매한 값은 조용히 넘기지 않는다.
+
+    - 없음/None, {"mode": "none"|"external", "note": ...}: 미사용
+    - 오디오 확장자 문자열: 에셋 루트 안 상대 경로로 검증 후 사용
+    - 그 외 전부(잘못된 확장자, 설명 문자열, 숫자 등): 실패
+    """
+    if "bgm" not in proj or proj["bgm"] is None:
+        return ("none", None)
+    bgm = proj["bgm"]
+    if isinstance(bgm, dict):
+        mode = bgm.get("mode")
+        if mode in {"none", "external"}:
+            note = bgm.get("note")
+            return ("none", note if isinstance(note, str) else None)
+        raise AssetExportError(
+            f'bgm 미사용 설정은 {{"mode": "none"|"external"}} 형식이어야 합니다: {bgm!r}'
+        )
+    if isinstance(bgm, str):
+        if Path(bgm).suffix.lower() not in AUDIO_SUFFIXES:
+            raise AssetExportError(
+                "bgm은 유효한 오디오 파일 경로이거나 미사용 설정"
+                f'(null 또는 {{"mode": "external", "note": "..."}})이어야 합니다: {bgm!r}'
+            )
+        return ("file", bgm)
+    raise AssetExportError(f"bgm 값 형식이 올바르지 않습니다: {bgm!r}")
+
+
 def export_project(
     proj: dict[str, Any],
     outdir: str | Path,
@@ -285,12 +344,14 @@ def export_project(
     asset_root: Path = ASSET_ROOT,
     cc: Any = None,
     source_name: str | None = None,
+    replace_existing: bool = False,
 ) -> Path:
     """원고를 CapCut draft로 내보내고 최종 폴더를 반환한다."""
     if cc is None:
         import pycapcut as cc  # 지연 import: 경로 검증 테스트에 불필요하다.
 
-    final = _prepare_final_out(outdir, asset_root)
+    bgm_kind, bgm_value = _bgm_plan(proj)
+    final = _prepare_final_out(outdir, asset_root, replace_existing)
     temp_dir = Path(tempfile.mkdtemp(prefix=f".{final.name}.tmp-", dir=final.parent))
     try:
         temp_assets = temp_dir / "assets"
@@ -310,7 +371,13 @@ def export_project(
             timerange = cc.Timerange(int(t * SEC), int(dur * SEC))
 
             media = scene.get("media")
-            if media and media.get("src"):
+            if media is not None and (
+                not isinstance(media, dict) or not media.get("src")
+            ):
+                raise AssetExportError(
+                    f"장면 {i + 1} media에 유효한 src가 없습니다: {media!r}"
+                )
+            if media:
                 staged = stager.stage(media["src"], f"장면 {i + 1} media.src")
                 segment = cc.VideoSegment(staged, timerange)
                 transition = TRANSITION_MAP.get(scene.get("transition", ""))
@@ -338,9 +405,8 @@ def export_project(
                 script.add_segment(cc.AudioSegment(material, audio_range), "sfx")
             t += dur
 
-        bgm = proj.get("bgm")
-        if isinstance(bgm, str) and Path(bgm).suffix.lower() in AUDIO_SUFFIXES:
-            staged = stager.stage(bgm, "bgm")
+        if bgm_kind == "file":
+            staged = stager.stage(bgm_value, "bgm")
             material = cc.AudioMaterial(staged)
             script.add_segment(
                 cc.AudioSegment(
@@ -360,8 +426,17 @@ def export_project(
             "draft_id": proj.get("id", final.name),
             "tm_duration": int(t * SEC),
             "source_manuscript": source_name,
+            "bgm": (
+                {"mode": "file", "ref": bgm_value}
+                if bgm_kind == "file"
+                else {"mode": "none", "note": bgm_value}
+            ),
             "assets": stager.manifest,
         }
+        (temp_dir / EXPORTER_MARKER).write_text(
+            json.dumps({"exporter": EXPORTER_ID, "version": 1}) + "\n",
+            encoding="utf-8",
+        )
         (temp_dir / "draft_meta_info.json").write_text(
             json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
@@ -380,17 +455,21 @@ def export_project(
     return final
 
 
-def main(src: str, outdir: str) -> None:
+def main(src: str, outdir: str, replace_existing: bool = False) -> None:
     proj = json.loads(Path(src).read_text(encoding="utf-8"))
-    export_project(proj, outdir, source_name=Path(src).name)
+    export_project(
+        proj, outdir, source_name=Path(src).name,
+        replace_existing=replace_existing,
+    )
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    args = [a for a in sys.argv[1:] if a != "--replace"]
+    if len(args) != 2:
         print(__doc__)
         sys.exit(1)
     try:
-        main(sys.argv[1], sys.argv[2])
+        main(args[0], args[1], replace_existing="--replace" in sys.argv[1:])
     except AssetExportError as exc:
         print(f"CapCut draft 생성 실패: {exc}", file=sys.stderr)
         sys.exit(2)

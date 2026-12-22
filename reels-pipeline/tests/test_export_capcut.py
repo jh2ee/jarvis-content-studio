@@ -119,6 +119,10 @@ class ExportCapCutTest(unittest.TestCase):
         self.out.mkdir()
         sentinel = self.out / "sentinel.txt"
         sentinel.write_text("정상 draft", encoding="utf-8")
+        (self.out / export_capcut.EXPORTER_MARKER).write_text(
+            json.dumps({"exporter": export_capcut.EXPORTER_ID, "version": 1}),
+            encoding="utf-8",
+        )
         return sentinel
 
     def assert_existing_draft_preserved(self, sentinel):
@@ -165,6 +169,7 @@ class ExportCapCutTest(unittest.TestCase):
             asset_root=self.asset_root,
             cc=fake_cc(),
             source_name="dummy.json",
+            replace_existing=True,
         )
 
         self.assertEqual(result, self.out.resolve())
@@ -232,6 +237,7 @@ class ExportCapCutTest(unittest.TestCase):
                         self.out,
                         asset_root=self.asset_root,
                         cc=fake_cc(),
+                        replace_existing=True,
                     )
                 self.assert_existing_draft_preserved(sentinel)
 
@@ -266,6 +272,7 @@ class ExportCapCutTest(unittest.TestCase):
                         self.out,
                         asset_root=self.asset_root,
                         cc=fake_cc(),
+                        replace_existing=True,
                     )
                 self.assert_existing_draft_preserved(sentinel)
 
@@ -313,9 +320,106 @@ class ExportCapCutTest(unittest.TestCase):
                 self.out,
                 asset_root=self.asset_root,
                 cc=fake_cc(),
+                replace_existing=True,
             )
 
         self.assert_existing_draft_preserved(sentinel)
+
+    def test_unrelated_existing_folder_is_never_replaced(self):
+        self.write_asset("cover.png", b"cover")
+        unrelated = self.out_parent / "unrelated"
+        unrelated.mkdir()
+        note = unrelated / "unrelated-note.txt"
+        note.write_text("사용자 파일", encoding="utf-8")
+        project = self.project(
+            [{"dur": 1, "caption": "자막", "media": {"src": "cover.png"}}]
+        )
+        for replace in (False, True):
+            with self.subTest(replace_existing=replace):
+                with self.assertRaises(export_capcut.AssetExportError):
+                    export_capcut.export_project(
+                        project, unrelated,
+                        asset_root=self.asset_root, cc=fake_cc(),
+                        replace_existing=replace,
+                    )
+                self.assertEqual(note.read_text(encoding="utf-8"), "사용자 파일")
+
+    def test_existing_exporter_draft_requires_explicit_replace(self):
+        self.write_asset("cover.png", b"cover")
+        sentinel = self.make_existing_draft()
+        project = self.project(
+            [{"dur": 1, "caption": "자막", "media": {"src": "cover.png"}}]
+        )
+        with self.assertRaises(export_capcut.AssetExportError):
+            export_capcut.export_project(
+                project, self.out,
+                asset_root=self.asset_root, cc=fake_cc(),
+            )
+        self.assert_existing_draft_preserved(sentinel)
+
+    def test_invalid_bgm_values_fail_and_preserve_existing_draft(self):
+        self.write_asset("inside.png", b"inside")
+        sentinel = self.make_existing_draft()
+        bad_bgms = [
+            "../outside.png",
+            "../secret.wav",
+            "bgm/cover.png",
+            "Merry Christmas (인스타 음원 라이브러리에서 부착)",
+            "",
+            123,
+            {"mode": "sometimes"},
+        ]
+        for bgm in bad_bgms:
+            with self.subTest(bgm=bgm):
+                with self.assertRaises(export_capcut.AssetExportError):
+                    export_capcut.export_project(
+                        self.project(
+                            [{"dur": 1, "caption": "자막",
+                              "media": {"src": "inside.png"}}],
+                            bgm=bgm,
+                        ),
+                        self.out,
+                        asset_root=self.asset_root, cc=fake_cc(),
+                        replace_existing=True,
+                    )
+                self.assert_existing_draft_preserved(sentinel)
+
+    def test_bgm_unused_settings_are_explicit_and_recorded(self):
+        self.write_asset("inside.png", b"inside")
+        for index, bgm in enumerate(
+            [None, {"mode": "none"}, {"mode": "external", "note": "인스타 부착"}]
+        ):
+            with self.subTest(bgm=bgm):
+                out = self.out_parent / f"nobgm-{index}"
+                export_capcut.export_project(
+                    self.project(
+                        [{"dur": 1, "caption": "자막",
+                          "media": {"src": "inside.png"}}],
+                        bgm=bgm,
+                    ),
+                    out,
+                    asset_root=self.asset_root, cc=fake_cc(),
+                )
+                meta = json.loads(
+                    (out / "draft_meta_info.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(meta["bgm"]["mode"], "none")
+                self.assertTrue((out / export_capcut.EXPORTER_MARKER).is_file())
+
+    def test_media_without_src_fails(self):
+        sentinel = self.make_existing_draft()
+        for media in [{}, {"src": ""}, "cover.png"]:
+            with self.subTest(media=media):
+                with self.assertRaises(export_capcut.AssetExportError):
+                    export_capcut.export_project(
+                        self.project(
+                            [{"dur": 1, "caption": "자막", "media": media}]
+                        ),
+                        self.out,
+                        asset_root=self.asset_root, cc=fake_cc(),
+                        replace_existing=True,
+                    )
+                self.assert_existing_draft_preserved(sentinel)
 
     def test_truncated_hash_collision_is_not_silently_reused(self):
         self.write_asset("a/cover.png", b"first")
