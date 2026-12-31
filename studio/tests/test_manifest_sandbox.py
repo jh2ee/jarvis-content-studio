@@ -129,6 +129,28 @@ class ManifestSandboxTest(unittest.TestCase):
         self.assertIn("base_revision:revision", html)
         self.assertIn("/api/manifest/sandbox/redo", html)
 
+    def test_editor_html_timeline_playback_preview(self):
+        html = (pathlib.Path(__file__).resolve().parent.parent
+                / "manifest.html").read_text()
+        # 재생 컨트롤: 재생/일시정지, 처음부터, 탐색 슬라이더, 시간 표시
+        for marker in ('id="play-toggle"', 'id="restart"', 'id="seek"',
+                       'id="player-time"', 'id="player-status"'):
+            self.assertIn(marker, html)
+        # composition 런타임 구동: GSAP 타임라인 seek, clip 구간 표시,
+        # video/audio currentTime 동기화, rAF 재생 루프
+        self.assertIn("win.__timelines.main", html)
+        self.assertIn("player.timeline.seek(t)", html)
+        self.assertIn("el.dataset.start", html)
+        self.assertIn("el.dataset.duration", html)
+        self.assertIn("el.dataset.mediaStart", html)
+        self.assertIn("c.media.currentTime=desired", html)
+        self.assertIn("requestAnimationFrame(tick)", html)
+        # stale preview 재생 차단: preview revision이 현재 revision과
+        # 같을 때만 재생하고, revision이 바뀌면 플레이어를 무효화한다
+        self.assertIn("previewRevision!==revision", html)
+        self.assertIn("invalidatePlayerIfRevisionChanged()", html)
+        self.assertIn("j.revision!==requestedRevision", html)
+
     def test_redo_chain_and_invalidation_on_new_save(self):
         seed_rev = self.sb.current()["revision"]
         # undo한 적 없으면 redo 없음
