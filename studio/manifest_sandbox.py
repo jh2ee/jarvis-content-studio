@@ -6,7 +6,11 @@
 
 - seed: poc-ab/manifest-poc.json (원본은 건드리지 않는다)
 - 저장마다 새 revision 스냅샷을 남기고 parent_id로 연결한다.
-- base_revision이 현재 revision과 다르면 저장을 거부한다(409 상당).
+- undo는 parent 스냅샷으로 되돌리고 redo 스택(redo-stack.json)에
+  되돌린 revision을 쌓는다. redo는 스택 맨 위 revision의 parent_id가
+  현재 revision과 일치할 때만 수행한다. undo 뒤 새 저장이 생기면
+  redo 스택을 비워 옛 가지로의 redo를 무효화한다.
+- base_revision이 현재 revision과 다르면 저장/undo/redo를 거부한다(409).
   preview/export도 요청 revision이 현재 revision과 같을 때만 수행해
   "동일 revision" 보장을 fail-closed로 유지한다.
 - export는 HyperFrames composition(index.html+자산) export다.
@@ -60,6 +64,7 @@ class ManifestSandbox:
         self.root = pathlib.Path(root or env or DEFAULT_SANDBOX)
         self.seed = pathlib.Path(seed)
         self.current_path = self.root / "current.json"
+        self.redo_path = self.root / "redo-stack.json"
         self.revisions_dir = self.root / "revisions"
         self.preview_dir = self.root / "preview"
         self.export_dir = self.root / "export"
@@ -75,14 +80,69 @@ class ManifestSandbox:
                            manifest)
         _atomic_write_json(self.current_path, manifest)
 
+    # -- redo 스택 ----------------------------------------------------------
+    def _read_redo_stack(self):
+        """redo 스택을 읽는다. 파일이 없으면 빈 스택, 형식이 깨졌으면
+        빈 스택으로 취급하지 않고 fail-closed로 중단한다."""
+        try:
+            stack = json.loads(self.redo_path.read_text())
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError) as e:
+            raise SandboxError(f"redo 스택을 읽을 수 없습니다: {e}", 500)
+        if not isinstance(stack, list) or not all(
+                isinstance(r, str) and self._REV_RE.match(r) and ".." not in r
+                for r in stack):
+            raise SandboxError("redo 스택 형식이 잘못됐습니다", 500)
+        return stack
+
+    def _write_redo_stack(self, stack):
+        _atomic_write_json(self.redo_path, stack)
+
+    def _load_snapshot(self, revision):
+        """스냅샷을 읽고 파일명과 revision id가 일치하는지 검증한다.
+        없거나 어긋나면 None을 반환한다(호출 쪽에서 409로 거부)."""
+        if not revision:
+            return None
+        snapshot = self.revisions_dir / f"{revision}.json"
+        try:
+            manifest = json.loads(snapshot.read_text())
+        except (OSError, ValueError):
+            return None
+        if manifest.get("revision", {}).get("id") != revision:
+            return None
+        return manifest
+
+    def _validated_redo_target(self, cur_rev, stack=None):
+        """지금 redo할 수 있는 revision만 반환한다.
+
+        스택 맨 위 revision 스냅샷이 존재하고 그 parent_id가 현재
+        revision과 일치해야 한다. 새 저장으로 가지가 갈렸거나 스택이
+        변조된 경우 None이라 redo가 409로 거부된다."""
+        if stack is None:
+            stack = self._read_redo_stack()
+        if not stack:
+            return None
+        target = self._load_snapshot(stack[-1])
+        if target is None or \
+                target["revision"].get("parent_id") != cur_rev:
+            return None
+        return stack[-1]
+
     def current(self):
         with _LOCK:
             self._ensure_seeded()
             manifest = json.loads(self.current_path.read_text())
             history = sorted(p.stem for p in self.revisions_dir.glob("*.json"))
+            redo_revision = self._validated_redo_target(
+                manifest["revision"]["id"])
             return {"manifest": manifest,
                     "revision": manifest["revision"]["id"],
                     "parent_id": manifest["revision"].get("parent_id"),
+                    "can_undo": self._load_snapshot(
+                        manifest["revision"].get("parent_id")) is not None,
+                    "can_redo": redo_revision is not None,
+                    "redo_revision": redo_revision,
                     "manifest_sha256": _sha256(self.current_path),
                     "history": history,
                     "sandbox": str(self.root)}
@@ -127,9 +187,15 @@ class ManifestSandbox:
                 "id": new_rev, "parent_id": cur_rev,
                 "created_at": datetime.now(KST).isoformat(timespec="seconds"),
                 "author": "studio-ui"}
+            # 새 저장은 새 가지다. undo로 남았던 redo 대상은 더 이상
+            # 현재 revision의 자식이 아니므로 스택을 비워 무효화한다.
+            # 스택이 깨져 있으면 저장 전에 fail-closed로 중단한다.
+            self._read_redo_stack()
             _atomic_write_json(self.revisions_dir / f"{new_rev}.json", manifest)
+            self._write_redo_stack([])
             _atomic_write_json(self.current_path, manifest)
             return {"ok": True, "revision": new_rev, "parent_id": cur_rev,
+                    "can_redo": False, "redo_revision": None,
                     "manifest_sha256": _sha256(self.current_path)}
 
     def undo(self, base_revision):
@@ -143,14 +209,51 @@ class ManifestSandbox:
                     f"{cur_rev!r} (stale 탭의 undo 거부, 재열기 후 다시 시도하세요)",
                     409)
             parent = current["revision"].get("parent_id")
-            snapshot = self.revisions_dir / f"{parent}.json" if parent else None
-            if not snapshot or not snapshot.is_file():
+            manifest = self._load_snapshot(parent)
+            if manifest is None:
                 raise SandboxError(
-                    f"되돌릴 parent revision 스냅샷이 없습니다: {parent!r}", 409)
-            manifest = json.loads(snapshot.read_text())
+                    f"되돌릴 parent revision 스냅샷이 없거나 id가 "
+                    f"어긋납니다: {parent!r}", 409)
+            stack = self._read_redo_stack()
             _atomic_write_json(self.current_path, manifest)
+            if not stack or stack[-1] != cur_rev:
+                stack.append(cur_rev)
+                self._write_redo_stack(stack)
             return {"ok": True, "revision": manifest["revision"]["id"],
-                    "undone_from": current["revision"]["id"],
+                    "undone_from": cur_rev,
+                    "can_redo": True, "redo_revision": cur_rev,
+                    "manifest_sha256": _sha256(self.current_path)}
+
+    def redo(self, base_revision):
+        with _LOCK:
+            self._ensure_seeded()
+            current = json.loads(self.current_path.read_text())
+            cur_rev = current["revision"]["id"]
+            if base_revision != cur_rev:
+                raise SandboxError(
+                    f"redo base_revision 불일치: 요청 {base_revision!r} != 현재 "
+                    f"{cur_rev!r} (stale 탭의 redo 거부, 재열기 후 다시 시도하세요)",
+                    409)
+            stack = self._read_redo_stack()
+            if not stack:
+                raise SandboxError(
+                    "redo할 revision이 없습니다 (undo 뒤 새 저장이 있었거나 "
+                    "이미 최신 revision입니다)", 409)
+            target_rev = self._validated_redo_target(cur_rev, stack)
+            if target_rev is None:
+                raise SandboxError(
+                    f"redo 대상 {stack[-1]!r}의 parent가 현재 revision "
+                    f"{cur_rev!r}와 일치하지 않습니다 (가지가 갈렸거나 "
+                    "스택이 어긋나 redo 거부)", 409)
+            manifest = self._load_snapshot(target_rev)
+            _atomic_write_json(self.current_path, manifest)
+            stack.pop()
+            self._write_redo_stack(stack)
+            next_redo = self._validated_redo_target(target_rev, stack)
+            return {"ok": True, "revision": target_rev,
+                    "redone_from": cur_rev,
+                    "can_redo": next_redo is not None,
+                    "redo_revision": next_redo,
                     "manifest_sha256": _sha256(self.current_path)}
 
     # -- preview / export ---------------------------------------------------
