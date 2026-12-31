@@ -317,5 +317,57 @@ class AdapterGateTest(unittest.TestCase):
         self.build_rejected(m)
 
 
+class IntegratedExportTest(unittest.TestCase):
+    def test_20_loudnorm_parse_rejects_silence_and_garbage(self):
+        good = ('[Parsed_loudnorm_0] \n{\n"input_i" : "-10.95",'
+                '"input_tp" : "-10.01","input_lra" : "0.00",'
+                '"input_thresh" : "-20.95","target_offset" : "0.04"}')
+        measured = adapter._parse_loudnorm_json(good)
+        self.assertEqual(measured["input_i"], -10.95)
+        with self.assertRaises(SystemExit):
+            adapter._parse_loudnorm_json("no json here")
+        silent = good.replace('"-10.95"', '"-inf"')
+        with self.assertRaises(SystemExit):
+            adapter._parse_loudnorm_json(silent)
+
+    def test_21_export_normalized_real_ffmpeg(self):
+        import shutil
+        import subprocess
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("ffmpeg 없음")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            raw = tmp / "raw.mp4"
+            # 큰 음량 사인파 + 더미 영상: 수동 명령 없이 export 한 번으로 보정돼야 한다
+            subprocess.run(
+                [ffmpeg, "-hide_banner", "-nostdin", "-y",
+                 "-f", "lavfi", "-i", "color=c=black:s=320x568:r=30:d=3",
+                 "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:d=3",
+                 "-af", "volume=0.9", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                 "-c:a", "aac", "-shortest", str(raw)],
+                check=True, capture_output=True, text=True)
+            final = tmp / "final.mp4"
+            summary = adapter.export_normalized(str(raw), str(final))
+            self.assertEqual(summary["verdict"], "PASS")
+            self.assertLessEqual(
+                abs(summary["final_measured"]["input_i"]
+                    - adapter.LOUDNESS_TARGET_I),
+                adapter.LOUDNESS_TOLERANCE)
+            self.assertLessEqual(summary["final_measured"]["input_tp"],
+                                 adapter.LOUDNESS_TARGET_TP)
+            record = json.loads(
+                (tmp / "final.mp4.loudness.json").read_text())
+            self.assertEqual(record["final_sha256"], summary["final_sha256"])
+            # raw를 덮어쓰거나 링크를 따라가는 export는 거부하고 원본을 지킨다
+            with self.assertRaises(SystemExit):
+                adapter.export_normalized(str(raw), str(raw))
+            import os
+            link = tmp / "link.mp4"
+            os.symlink(final, link)
+            with self.assertRaises(SystemExit):
+                adapter.export_normalized(str(raw), str(link))
+
+
 if __name__ == "__main__":
     unittest.main()
