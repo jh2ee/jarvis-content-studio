@@ -30,6 +30,8 @@
 (측정 -> 보정 -> 재측정 검증)까지 수행한다. 최종 파일이 목표
 -14.0±0.5 LUFS / TP ≤ -1.0 dBTP를 벗어나면 최종 파일을 만들지 않고
 중단하며(fail-closed), 측정값은 <final>.loudness.json에 기록한다.
+기존 final+sidecar 쌍은 sidecar의 final_sha256/raw_sha256 연결로
+소유권이 확인될 때만 교체하고, sidecar 설치 실패 시 이전 쌍을 복원한다.
 사용: python3 hyperframes_adapter.py <manifest.json> <out_project_dir> [--audio-volume 1.0]
       [--export-raw <rendered_raw.mp4> --export-final <final.mp4>]
 """
@@ -500,6 +502,7 @@ def build(manifest_path, out_dir, audio_volume=1.0):
                 f'data-start="{sec(w["start_ms"])}" data-duration="{sec(w["end_ms"] - w["start_ms"])}" '
                 f'data-track-index="3" data-caption-id="{html.escape(cap["id"], quote=True)}" '
                 f'style="position:absolute;left:0;top:{caption_top_px}px;width:{canvas["width"]}px;'
+                f'box-sizing:border-box;padding:0 72px;overflow-wrap:anywhere;'
                 f'text-align:center;font-family:Inter,sans-serif;font-size:{caption_font_px}px;'
                 f'line-height:1.2;font-weight:900;'
                 f'color:#fff;text-shadow:0 4px 18px rgba(0,0,0,.85);z-index:10">'
@@ -627,26 +630,125 @@ def measure_loudness(path, ffmpeg="ffmpeg"):
     return _parse_loudnorm_json(proc.stderr)
 
 
-def export_normalized(raw_path, final_path, ffmpeg="ffmpeg"):
+EXPORT_TOOL = "hyperframes_adapter export_normalized (loudnorm 2-pass)"
+EXPORT_RECORD_VERSION = 2
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _export_pair_state(final, sidecar):
+    """기존 final+sidecar 쌍이 이 어댑터의 이전 export인지 검증한다.
+
+    둘 다 없을 때만 신규 export다. 하나만 있거나, sidecar가 파싱되지 않거나,
+    tool/verdict/final_sha256/raw_sha256 연결이 현재 파일과 일치하지 않으면
+    무관한 기존 파일로 보고 어느 쪽도 건드리지 않고 중단한다(fail-closed).
+    반환값은 설치 직전 재검증용 서명(없으면 None)이다.
+    """
+    final_exists = final.exists() or final.is_symlink()
+    sidecar_exists = sidecar.exists() or sidecar.is_symlink()
+    if not final_exists and not sidecar_exists:
+        return None
+    if final_exists != sidecar_exists:
+        raise SystemExit(
+            f"export 대상 쌍이 불완전함(final 존재={final_exists}, "
+            f"sidecar 존재={sidecar_exists}), 무관한 기존 파일 보호를 위해 "
+            f"덮어쓰지 않고 중단(fail-closed): {final}")
+    if final.is_symlink() or sidecar.is_symlink() \
+            or not final.is_file() or not sidecar.is_file():
+        raise SystemExit(
+            f"export 대상이 실제 파일 쌍이 아님, 중단(fail-closed): {final}")
+    if sidecar.stat().st_size > 65536:
+        raise SystemExit(
+            f"export sidecar가 비정상적으로 큼, 소유권 확인 불가로 중단"
+            f"(fail-closed): {sidecar}")
+    try:
+        record = json.loads(sidecar.read_text())
+    except (OSError, ValueError):
+        record = None
+    final_sha = _sha256_file(final)
+    owned = (
+        isinstance(record, dict)
+        and record.get("tool") == EXPORT_TOOL
+        and record.get("verdict") == "PASS"
+        and record.get("final_sha256") == final_sha
+        and isinstance(record.get("final_file"), str)
+        and pathlib.Path(record["final_file"]).name == final.name
+        and isinstance(record.get("raw_sha256"), str)
+        and _SHA256_RE.fullmatch(record["raw_sha256"]) is not None
+        and (record.get("manifest_revision") is None
+             or isinstance(record.get("manifest_revision"), str)))
+    if not owned:
+        raise SystemExit(
+            f"기존 export 쌍의 소유권을 확인할 수 없음(sidecar의 "
+            f"tool/final_sha256/raw_sha256 연결 불일치), 무관한 기존 파일 "
+            f"보호를 위해 덮어쓰지 않고 중단(fail-closed): {final}")
+    return {"final_sha256": final_sha,
+            "sidecar_sha256": _sha256_file(sidecar),
+            "raw_sha256": record["raw_sha256"],
+            "manifest_revision": record.get("manifest_revision")}
+
+
+def _backup_file(src, prefix):
+    fd, name = tempfile.mkstemp(dir=src.parent, prefix=prefix, suffix=".bak")
+    os.close(fd)
+    backup = pathlib.Path(name)
+    try:
+        backup.unlink()
+        try:
+            os.link(src, backup)
+        except OSError:
+            shutil.copyfile(src, backup)
+            if _sha256_file(backup) != _sha256_file(src):
+                raise SystemExit(
+                    f"이전 export 백업 해시 불일치, 중단(fail-closed): {src}")
+    except BaseException:
+        if backup.exists():
+            backup.unlink()
+        raise
+    return backup
+
+
+def export_normalized(raw_path, final_path, ffmpeg="ffmpeg",
+                      manifest_revision=None, expected_raw_sha256=None):
     """렌더된 raw MP4를 loudnorm 2-pass로 보정한 최종 MP4를 만든다.
 
     1차 측정값으로 2차 보정 필터를 구성하고(영상 스트림 복사, AAC 48kHz),
     보정본을 다시 측정해 -14.0±0.5 LUFS / TP ≤ -1.0 dBTP를 통과할 때만
-    최종 경로에 원자적으로 설치한다. 실패하면 기존 최종 파일을 건드리지
-    않고 중단한다. 측정 기록은 <final>.loudness.json에 남긴다.
+    설치한다. 기존 final+<final>.loudness.json 쌍은 sidecar의
+    final_sha256/raw_sha256 연결로 소유권이 확인될 때만 교체하고,
+    무관한 기존 파일(sentinel 등)은 어느 쪽도 덮어쓰지 않는다.
+    sidecar 설치가 실패하면 이전 export 쌍을 그대로 복원한다.
+    sidecar에는 raw SHA와 manifest revision 연결을 기록한다.
     """
+    if manifest_revision is not None and not isinstance(manifest_revision, str):
+        raise SystemExit(
+            f"manifest_revision은 문자열이어야 함, 중단(fail-closed): "
+            f"{manifest_revision!r}")
+    if expected_raw_sha256 is not None and (
+            not isinstance(expected_raw_sha256, str)
+            or _SHA256_RE.fullmatch(expected_raw_sha256) is None):
+        raise SystemExit(
+            f"expected_raw_sha256 형식 오류, 중단(fail-closed): "
+            f"{expected_raw_sha256!r}")
     raw = pathlib.Path(raw_path)
     final = pathlib.Path(os.path.abspath(final_path))
+    sidecar = final.with_name(final.name + ".loudness.json")
     if raw.is_symlink() or not raw.is_file():
         raise SystemExit(f"export raw MP4가 실제 파일이 아님, 중단(fail-closed): {raw}")
     if final.suffix.lower() != ".mp4":
         raise SystemExit(f"export 최종 파일은 .mp4여야 함, 중단(fail-closed): {final}")
     if pathlib.Path(os.path.abspath(raw)) == final:
         raise SystemExit("export raw와 최종 경로가 같음, 중단(fail-closed)")
-    if final.is_symlink():
+    if final.is_symlink() or sidecar.is_symlink():
         raise SystemExit(f"export 최종 경로가 심볼릭 링크임, 중단(fail-closed): {final}")
+    raw_sha256 = _sha256_file(raw)
+    if expected_raw_sha256 is not None and raw_sha256 != expected_raw_sha256:
+        raise SystemExit(
+            f"export raw SHA가 기대값과 다름, 중단(fail-closed): "
+            f"expected {expected_raw_sha256}, got {raw_sha256}")
     final.parent.mkdir(parents=True, exist_ok=True)
     _assert_no_symlink_components(final)
+    # 인코딩 전에 소유권부터 확인해 무관한 기존 쌍이면 즉시 중단한다.
+    previous = _export_pair_state(final, sidecar)
 
     raw_measured = measure_loudness(raw, ffmpeg)
     gain_db = LOUDNESS_TARGET_I - raw_measured["input_i"]
@@ -666,6 +768,8 @@ def export_normalized(raw_path, final_path, ffmpeg="ffmpeg"):
                                     suffix=".mp4")
     os.close(fd)
     tmp = pathlib.Path(tmp_name)
+    sidecar_tmp = None
+    backups = []
     try:
         proc = subprocess.run(
             [ffmpeg, "-hide_banner", "-nostdin", "-y", "-i", str(raw),
@@ -686,43 +790,67 @@ def export_normalized(raw_path, final_path, ffmpeg="ffmpeg"):
                 f"{final_measured['input_tp']:.2f} dBTP "
                 f"(목표 {LOUDNESS_TARGET_I:g}±{LOUDNESS_TOLERANCE:g} LUFS, "
                 f"TP ≤ {LOUDNESS_TARGET_TP:g} dBTP)")
-        _assert_no_symlink_components(final)
-        if final.is_symlink():
+        if _sha256_file(raw) != raw_sha256:
             raise SystemExit(
-                f"export 최종 경로가 심볼릭 링크로 바뀜, 중단(fail-closed): {final}")
+                "export 도중 raw 파일이 바뀜, raw SHA 연결 보장 불가로 중단"
+                "(fail-closed)")
+        summary = {
+            "tool": EXPORT_TOOL,
+            "record_version": EXPORT_RECORD_VERSION,
+            "manifest_revision": manifest_revision,
+            "raw_file": str(raw), "raw_sha256": raw_sha256,
+            "raw_size_bytes": raw.stat().st_size,
+            "raw_measured": raw_measured,
+            "filter": loudnorm_filter, "linear": linear,
+            "video": "stream copy (no re-encode)",
+            "audio": "aac 192k 48kHz",
+            "target": {"integrated_lufs": LOUDNESS_TARGET_I,
+                       "tolerance_lufs": LOUDNESS_TOLERANCE,
+                       "true_peak_max_dbtp": LOUDNESS_TARGET_TP,
+                       "lra": LOUDNESS_TARGET_LRA},
+            "final_file": str(final), "final_sha256": _sha256_file(tmp),
+            "final_size_bytes": tmp.stat().st_size,
+            "final_measured": final_measured,
+            "verdict": "PASS",
+        }
+        fd, sidecar_tmp_name = tempfile.mkstemp(
+            dir=final.parent, prefix=".hf-loudness-", suffix=".json")
+        sidecar_tmp = pathlib.Path(sidecar_tmp_name)
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        # 설치 직전 재검증: 인코딩 도중 기존 쌍이 바뀌었으면 덮어쓰지 않는다.
+        _assert_no_symlink_components(final)
+        if _export_pair_state(final, sidecar) != previous:
+            raise SystemExit(
+                "export 도중 기존 final/sidecar 쌍이 바뀜, 덮어쓰지 않고 중단"
+                "(fail-closed)")
+        if previous is not None:
+            backups = [_backup_file(final, ".hf-export-prev-"),
+                       _backup_file(sidecar, ".hf-loudness-prev-")]
         os.replace(tmp, final)
+        try:
+            os.replace(sidecar_tmp, sidecar)
+        except BaseException as e:
+            # sidecar 설치 실패 시 이전 export 쌍을 복원한다.
+            if backups:
+                os.replace(backups[0], final)
+                backups[0] = None
+            elif final.exists():
+                final.unlink()
+            raise SystemExit(
+                f"sidecar 설치 실패로 이전 export를 복원하고 중단"
+                f"(fail-closed): {e}")
+        summary["loudness_record"] = str(sidecar)
     finally:
         if tmp.exists():
             tmp.unlink()
-
-    summary = {
-        "tool": "hyperframes_adapter export_normalized (loudnorm 2-pass)",
-        "raw_file": str(raw), "raw_sha256": _sha256_file(raw),
-        "raw_size_bytes": raw.stat().st_size,
-        "raw_measured": raw_measured,
-        "filter": loudnorm_filter, "linear": linear,
-        "video": "stream copy (no re-encode)",
-        "audio": "aac 192k 48kHz",
-        "target": {"integrated_lufs": LOUDNESS_TARGET_I,
-                   "tolerance_lufs": LOUDNESS_TOLERANCE,
-                   "true_peak_max_dbtp": LOUDNESS_TARGET_TP,
-                   "lra": LOUDNESS_TARGET_LRA},
-        "final_file": str(final), "final_sha256": _sha256_file(final),
-        "final_size_bytes": final.stat().st_size,
-        "final_measured": final_measured,
-        "verdict": "PASS",
-    }
-    sidecar = final.with_name(final.name + ".loudness.json")
-    fd, sidecar_tmp_name = tempfile.mkstemp(dir=final.parent,
-                                            prefix=".hf-loudness-", suffix=".json")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
-        os.replace(sidecar_tmp_name, sidecar)
-    finally:
-        if os.path.exists(sidecar_tmp_name):
-            os.unlink(sidecar_tmp_name)
-    summary["loudness_record"] = str(sidecar)
+        if sidecar_tmp is not None and sidecar_tmp.exists():
+            sidecar_tmp.unlink()
+        for backup in backups:
+            if backup is not None and backup.exists():
+                backup.unlink()
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return summary
 
@@ -734,9 +862,13 @@ if __name__ == "__main__":
     ap.add_argument("--audio-volume", type=float, default=1.0)
     ap.add_argument("--export-raw", help="렌더된 raw MP4 (통합 export 입력)")
     ap.add_argument("--export-final", help="loudnorm 보정 최종 MP4 경로")
+    ap.add_argument("--export-expected-raw-sha256",
+                    help="export raw의 기대 SHA-256 (불일치 시 중단)")
     args = ap.parse_args()
     if bool(args.export_raw) != bool(args.export_final):
         ap.error("--export-raw와 --export-final은 함께 지정해야 합니다")
-    build(args.manifest, args.out_dir, args.audio_volume)
+    build_summary = build(args.manifest, args.out_dir, args.audio_volume)
     if args.export_raw:
-        export_normalized(args.export_raw, args.export_final)
+        export_normalized(args.export_raw, args.export_final,
+                          manifest_revision=build_summary["revision"],
+                          expected_raw_sha256=args.export_expected_raw_sha256)
