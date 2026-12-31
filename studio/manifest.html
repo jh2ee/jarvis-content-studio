@@ -12,7 +12,7 @@ iframe{width:360px;height:640px;border:1px solid #999;background:#000}
 .player-controls{display:flex;align-items:center;gap:8px;margin-top:10px;width:360px}
 .player-controls input[type=range]{flex:1;min-width:90px}
 #player-time{font-variant-numeric:tabular-nums;white-space:nowrap}
-#player-status{width:360px;color:#444;font-size:14px}
+#player-status,#player-volume-note{width:360px;color:#444;font-size:14px}
 </style></head><body>
 <h1>Manifest 샌드박스 에디터</h1>
 <p>편집(자막) → manifest 저장(새 revision) → preview → undo/redo/재열기 →
@@ -37,6 +37,8 @@ export는 HyperFrames composition이며 최종 MP4·게시 gate는 미검증입�
 <span id="player-time">0.0 / 0.0초</span>
 </div>
 <p id="player-status">Preview를 생성하면 현재 revision 타임라인을 재생할 수 있습니다.</p>
+<p id="player-volume-note">오디오 +dB gain은 프리뷰에서 1.0으로 clamp되어 들리며,
+최종 export 렌더와 다릅니다.</p>
 </div></div>
 <h3>결과</h3><pre id="log"></pre>
 <script>
@@ -85,14 +87,48 @@ function stopPlayer(message){
   $('player-time').textContent='0.0 / 0.0초';
   if(message)$('player-status').textContent=message;
 }
+function clearPreviewFrame(){
+  // stale preview 화면 자체도 지워 현재 편집본으로 오인하지 않게 한다.
+  const frame=$('frame');
+  frame.onload=null;
+  frame.src='about:blank';
+}
 function invalidatePlayerIfRevisionChanged(){
   if(previewRevision!==null&&previewRevision!==revision){
     stopPlayer('revision이 바뀌어 이전 preview 재생을 중단했습니다. '+
       '현재 revision으로 Preview를 다시 생성하세요.');
-    // stale preview 화면 자체도 지워 현재 편집본으로 오인하지 않게 한다.
-    const frame=$('frame');
-    frame.onload=null;
-    frame.src='about:blank';
+    clearPreviewFrame();
+  }
+}
+// 로컬 상태만 비교하면 다른 탭이 새 revision을 저장해도 이전 preview가
+// 재생될 수 있다. 재생 시작 전(과 재생 중 주기적으로) 서버의 현재
+// revision을 직접 확인하고, 다르면 preview를 무효화한다(fail-closed).
+// 확인 실패 시에도 재생을 시작하지 않으며, 재생 중이었다면 일시정지한다.
+let serverRevisionCheckInFlight=false;
+async function verifyServerRevisionBeforePlay(){
+  if(serverRevisionCheckInFlight)return false;
+  serverRevisionCheckInFlight=true;
+  try{
+    const j=await api('/api/manifest/sandbox');
+    if(j.revision!==previewRevision||j.revision!==revision){
+      const stalePreview=previewRevision;
+      const localRevision=revision;
+      stopPlayer('다른 탭/서버에서 새 revision('+j.revision+')이 '+
+        '저장되어 이전 preview('+stalePreview+') 재생을 중단했습니다. '+
+        '재열기 후 현재 revision으로 Preview를 다시 생성하세요.');
+      clearPreviewFrame();
+      show({server_revision:j.revision,preview_revision:stalePreview,
+        local_revision:localRevision});
+      return false;
+    }
+    return true;
+  }catch(e){
+    if(player&&player.playing)pausePlayer();
+    $('player-status').textContent=
+      '서버 revision 확인 실패로 재생을 막았습니다: '+e.message;
+    return false;
+  }finally{
+    serverRevisionCheckInFlight=false;
   }
 }
 function setupPlayer(previewRev){
@@ -144,13 +180,14 @@ function setupPlayer(previewRev){
   if(frameDoc.body)frameDoc.body.style.overflow='hidden';
   previewRevision=previewRev;
   player={clips,timeline,duration,currentTime:0,playing:false,
-    raf:null,startedAt:0};
+    raf:null,startedAt:0,lastServerCheckAt:0};
   $('seek').max=String(duration);
   setPlayerEnabled(previewRevision===revision);
   $('play-toggle').textContent='재생';
   renderPlayerAt(0,true);
   $('player-status').textContent='재생 준비 완료: '+previewRev+
-    ' · '+duration.toFixed(1)+'초 · clip '+clips.length+'개';
+    ' · '+duration.toFixed(1)+'초 · clip '+clips.length+'개'+
+    ' · 오디오 +dB gain은 프리뷰에서 1.0으로 clamp(export와 다름)';
 }
 function renderPlayerAt(time,forceSeek){
   if(!player)return;
@@ -193,20 +230,33 @@ function pausePlayer(){
   $('play-toggle').textContent=
     player.currentTime>=player.duration?'다시 재생':'재생';
 }
-function playPlayer(){
+async function playPlayer(){
+  if(player&&player.playing){pausePlayer();return}
   if(!player||previewRevision!==revision){
     $('player-status').textContent=
       '현재 revision의 Preview가 없어 재생할 수 없습니다.';
     return;
   }
-  if(player.playing){pausePlayer();return}
+  // 다른 탭이 새 revision을 저장했으면 이전 preview를 재생하지 않는다.
+  $('play-toggle').disabled=true;
+  const serverOk=await verifyServerRevisionBeforePlay();
+  if(!player||previewRevision!==revision)return;
+  $('play-toggle').disabled=false;
+  if(!serverOk)return;
   if(player.currentTime>=player.duration)renderPlayerAt(0,true);
   player.playing=true;
+  player.lastServerCheckAt=performance.now();
   player.startedAt=performance.now()-player.currentTime*1000;
   $('play-toggle').textContent='일시정지';
   $('player-status').textContent='재생 중: '+previewRevision;
   const tick=()=>{
     if(!player||!player.playing)return;
+    // 재생 중 다른 탭이 새 revision을 저장하면 2초 안에 무효화한다.
+    if(performance.now()-player.lastServerCheckAt>2000&&
+       !serverRevisionCheckInFlight){
+      player.lastServerCheckAt=performance.now();
+      verifyServerRevisionBeforePlay();
+    }
     const t=(performance.now()-player.startedAt)/1000;
     if(t>=player.duration){
       player.playing=false;
@@ -223,10 +273,12 @@ function playPlayer(){
   player.raf=requestAnimationFrame(tick);
 }
 $('play-toggle').addEventListener('click',playPlayer);
-$('restart').addEventListener('click',()=>{
+$('restart').addEventListener('click',async()=>{
   if(!player||previewRevision!==revision)return;
   const wasPlaying=player.playing;
   if(wasPlaying)pausePlayer();
+  if(!await verifyServerRevisionBeforePlay())return;
+  if(!player||previewRevision!==revision)return;
   renderPlayerAt(0,true);
   if(wasPlaying)playPlayer();
 });
@@ -237,6 +289,10 @@ $('seek').addEventListener('input',event=>{
     player.startedAt=performance.now()-target*1000;
   }
   renderPlayerAt(target,true);
+});
+$('seek').addEventListener('change',()=>{
+  // 탐색을 마친 시점에도 서버 revision이 그대로인지 확인한다.
+  if(player&&previewRevision===revision)verifyServerRevisionBeforePlay();
 });
 
 async function load(){try{const j=await api('/api/manifest/sandbox');
