@@ -150,6 +150,19 @@ class ManifestSandboxTest(unittest.TestCase):
         self.assertIn("previewRevision!==revision", html)
         self.assertIn("invalidatePlayerIfRevisionChanged()", html)
         self.assertIn("j.revision!==requestedRevision", html)
+        # 다른 탭이 새 revision을 저장한 경우: 로컬 비교만으로는 부족하므로
+        # 재생 전·재생 중·처음부터·탐색 종료 시 서버 revision을 직접
+        # 확인하고, 다르면 preview를 무효화한다(fail-closed)
+        self.assertIn("verifyServerRevisionBeforePlay", html)
+        self.assertIn("await api('/api/manifest/sandbox')", html)
+        self.assertIn("j.revision!==previewRevision", html)
+        self.assertIn("다른 탭/서버에서 새 revision", html)
+        self.assertIn("clearPreviewFrame()", html)
+        self.assertIn("player.lastServerCheckAt", html)
+        # +dB 프리뷰 clamp는 export와 다름을 화면에 명시한다
+        self.assertIn('id="player-volume-note"', html)
+        self.assertIn("+dB gain은 프리뷰에서 1.0으로 clamp", html)
+        self.assertIn("최종 export 렌더와 다릅니다", html)
 
     def test_redo_chain_and_invalidation_on_new_save(self):
         seed_rev = self.sb.current()["revision"]
