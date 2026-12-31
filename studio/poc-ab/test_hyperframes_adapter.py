@@ -171,6 +171,59 @@ class AdapterGateTest(unittest.TestCase):
             self.assertFalse((out / "index.html").is_symlink())
             self.assertIn("<!DOCTYPE html>", (out / "index.html").read_text())
 
+    def test_11_reserved_output_origin_rejected(self):
+        for reserved in ("index.html", "adapter-summary.json", "vendor/gsap.min.js", "vendor/other.js"):
+            m = copy.deepcopy(BASE)
+            m["assets"][0]["origin"] = reserved
+            errors = adapter.adapter_gate(m, [])
+            self.assertTrue(any("예약 경로" in e for e in errors), (reserved, errors))
+            self.build_rejected(m)
+
+    def test_12_symlink_parent_of_out_dir_rejected(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            external = tmp / "external"
+            external.mkdir()
+            sentinel = external / "sentinel.txt"
+            sentinel.write_text("ORIGINAL")
+            link = tmp / "link"
+            os.symlink(external, link)
+            mpath = tmp / "manifest.json"
+            mpath.write_text(json.dumps(BASE, ensure_ascii=False))
+            with self.assertRaises(SystemExit):
+                adapter.build(str(mpath), str(link / "out"), 1.0)
+            self.assertEqual(sentinel.read_text(), "ORIGINAL")
+            self.assertFalse((external / "out").exists())
+
+    def test_13_staged_asset_hash_reverified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            src = tmp / "src.bin"; src.write_bytes(b"asset-bytes")
+            dst = tmp / "dst.bin"
+            import hashlib
+            good = hashlib.sha256(b"asset-bytes").hexdigest()
+            adapter._copy_asset_verified(src, dst, good, "src.bin")
+            self.assertEqual(dst.read_bytes(), b"asset-bytes")
+            with self.assertRaises(SystemExit):
+                adapter._copy_asset_verified(src, dst, "0" * 64, "src.bin")
+
+    def test_14_atomic_replacement_removes_stale_and_keeps_external(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            external = tmp / "external.txt"; external.write_text("ORIGINAL")
+            out = tmp / "out"; out.mkdir()
+            (out / "stale.txt").write_text("stale")
+            os.symlink(external, out / "index.html")
+            mpath = tmp / "manifest.json"
+            mpath.write_text(json.dumps(BASE, ensure_ascii=False))
+            adapter.build(str(mpath), str(out), 1.0)
+            self.assertFalse((out / "stale.txt").exists())
+            self.assertEqual(external.read_text(), "ORIGINAL")
+            self.assertIn("<!DOCTYPE html>", (out / "index.html").read_text())
+            self.assertFalse(any(p.name.startswith(".hf-") for p in tmp.iterdir()))
+
 
 if __name__ == "__main__":
     unittest.main()
