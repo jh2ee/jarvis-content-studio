@@ -801,12 +801,13 @@ class H(BaseHTTPRequestHandler):
         body = self.mutation(limit)
         if body is None:
             return
-        m = re.fullmatch(r"/api/manifest/sandbox/(preview|undo|export)", path)
+        m = re.fullmatch(r"/api/manifest/sandbox/(preview|undo|redo|export)", path)
         if m:
             sb = _manifest_sandbox()
             try:
-                if m.group(1) == "undo":
-                    return self.send_json(sb.undo(body.get("base_revision")))
+                if m.group(1) in ("undo", "redo"):
+                    return self.send_json(
+                        getattr(sb, m.group(1))(body.get("base_revision")))
                 result = getattr(sb, m.group(1))(body.get("revision"))
                 if m.group(1) == "preview":
                     result["preview_url"] = \
