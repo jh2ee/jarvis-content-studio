@@ -253,5 +253,68 @@ class ManifestSandboxTest(unittest.TestCase):
             self.sb.save(doc, cur["revision"])
 
 
+class EditorManifestModeIsolationTest(unittest.TestCase):
+    """editor.html 한 페이지 Manifest 모드가 기존 프로젝트와 격리되는지 검증."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (pathlib.Path(__file__).resolve().parent.parent
+                    / "editor.html").read_text()
+
+    def function_body(self, name):
+        start = self.html.index(f"function {name}(")
+        end = self.html.index("\n}", start)
+        return self.html[start:end]
+
+    def test_legacy_controls_hidden_and_disabled_in_manifest_mode(self):
+        for control in ("project", "agentBtn", "save", "saveAs",
+                        "validate", "export", "render-link"):
+            self.assertIn(f"'{control}'", self.html)
+        body = self.function_body("setManifestMode")
+        self.assertIn("LEGACY_CONTROLS.forEach", body)
+        self.assertIn("el.hidden=on", body)
+        self.assertIn("el.disabled=on", body)
+        self.assertIn("document.querySelector('main').hidden=on", body)
+        self.assertIn("$('#foot').hidden=on", body)
+        self.assertIn("$('#manifestView').hidden=!on", body)
+
+    def test_sandbox_is_visibly_labeled_not_selected_project(self):
+        self.assertIn("Manifest 샌드박스 — 선택된 릴스 프로젝트 아님", self.html)
+        self.assertIn("별도 샌드박스 revision을 편집합니다", self.html)
+        body = self.function_body("setManifestMode")
+        self.assertIn("$('#manifestSandboxBadge').hidden=!on", body)
+        self.assertIn("Manifest · 타임라인 (샌드박스)", body)
+
+    def test_parent_shortcuts_blocked_in_manifest_mode(self):
+        handler = self.html[self.html.index(
+            "document.addEventListener('keydown'"):]
+        guard = handler.index("if(manifestMode)")
+        legacy = handler.index("e.key.toLowerCase()==='z'")
+        self.assertLess(guard, legacy)
+        self.assertIn("['s','z','y','d']", handler[:legacy])
+
+    def test_leaving_manifest_mode_pauses_iframe_playback(self):
+        body = self.function_body("setManifestMode")
+        self.assertIn("else pauseManifestPlayback();", body)
+        pause = self.function_body("pauseManifestPlayback")
+        self.assertIn("w.pausePlayer()", pause)
+        self.assertIn("querySelectorAll('video,audio')", pause)
+        self.assertIn("nested.contentDocument", pause)
+
+    def test_mode_switch_preserves_legacy_dirty_and_history(self):
+        body = self.function_body("setManifestMode")
+        for assignment in ("doc=", "history=", "future=", "dirty=",
+                           "history.push", "future.push", "setDirty("):
+            self.assertNotIn(assignment, body)
+        self.assertIn("stopPlay()", body)
+        self.assertIn("legacyModeLabel=$('#mode').textContent", body)
+
+    def test_manifest_iframe_lazy_loaded_once(self):
+        body = self.function_body("setManifestMode")
+        self.assertIn("if(on&&!manifestLoaded)", body)
+        self.assertIn("$('#manifestFrame').src='/manifest-editor'", body)
+        self.assertIn("$('#manifestToggle').onclick", self.html)
+
+
 if __name__ == "__main__":
     unittest.main()
