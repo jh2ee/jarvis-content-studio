@@ -51,12 +51,23 @@ class AdapterGateTest(unittest.TestCase):
         self.assertEqual(summary["transitions"][0]["outgoing_track"], "s1-top")
         self.assertTrue((out / "vendor" / "gsap.min.js").is_file())
         html_text = (out / "index.html").read_text()
-        # 이전 트랙이 300ms 연장돼 겹치고, 자막은 safe-zone 위(top:1440px)에 있다
+        # 이전 트랙이 300ms 연장돼 겹치고, 자막은 하단 앵커(bottom:394px)라
+        # 긴 자막이 여러 줄로 감겨도 위로 자라 safe-zone을 침범하지 않는다
         self.assertIn('id="s1-top"', html_text)
         self.assertIn('data-duration="6.3"', html_text)
-        self.assertIn("top:1440px", html_text)
+        self.assertIn("bottom:394px", html_text)
+        self.assertIn("padding:0 90px", html_text)
+        self.assertNotIn("top:1440px", html_text)
         self.assertNotIn("top:1660px", html_text)
         self.assertEqual(summary["caption_layout"]["bottom_reserve_px"], 394)
+        self.assertEqual(summary["caption_layout"]["anchor"], "bottom")
+        self.assertEqual(summary["caption_layout"]["side_padding_px"], 90)
+        # manifest -> composition 해시 연결이 summary에 남는다
+        import hashlib
+        self.assertEqual(
+            summary["index_html_sha256"],
+            hashlib.sha256((out / "index.html").read_bytes()).hexdigest())
+        self.assertRegex(summary["manifest_sha256"], r"^[0-9a-f]{64}$")
 
     def test_1_id_with_quote_rejected(self):
         m = copy.deepcopy(BASE)
