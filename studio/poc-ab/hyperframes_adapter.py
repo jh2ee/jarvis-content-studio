@@ -17,9 +17,15 @@
   project id의 검증된 소유 마커가 있을 때만 교체하고, 관리되지 않은 기존
   폴더·다른 프로젝트 폴더·소스 트리(HERE) 내부/상위 경로·manifest를 포함하는
   경로는 교체하지 않고 중단한다(fail-closed).
-- 알려진 제한: 장면이 연속(겹침 없음)이라 dissolve는 겹침 크로스페이드가 아니라
-  들어오는 트랙의 fade-in으로 구현된다. summary의 transitions에 그 사실을 명시한다.
+- dissolve는 겹침 크로스페이드로 구현한다: 이전 장면의 같은 role·placement 트랙을
+  전환 구간만큼 연장해 들어오는 트랙 위에 올리고 opacity 1->0으로 걷어낸다.
+  들어오는 트랙은 불투명하게 깔리므로 중간 프레임에서 검은 배경으로 꺼지지 않는다.
+  연속 장면이 아니거나, 짝 트랙이 없거나, 소스 구간을 연장할 수 없거나, 이전
+  트랙에 opacity keyframe이 있으면 조용히 fade-in으로 바꾸지 않고 거부한다.
   fade는 검은 오버레이가 걷히는 fade-from-black으로 구현한다.
+- 자막(S3-karaoke)은 캔버스 높이의 75% 지점(1080x1920에서 top:1440px)에 둔다.
+  72px 폰트·line-height 1.2 기준 자막 블록 하단 아래로 394px가 남아 하단
+  UI safe-zone(최소 360px 확보 기준)과 겹치지 않는다.
 사용: python3 hyperframes_adapter.py <manifest.json> <out_project_dir> [--audio-volume 1.0]
 """
 import argparse
@@ -138,7 +144,7 @@ def adapter_gate(m, skipped):
         else:
             seen_origins[normalized] = a.get("id")
 
-    for scene in m.get("scenes", []):
+    for scene_idx, scene in enumerate(m.get("scenes", [])):
         check_id(scene.get("id"), "scene")
         scene_dur = scene["timeline_end_ms"] - scene["timeline_start_ms"]
         for tr in scene.get("tracks", []):
@@ -158,6 +164,40 @@ def adapter_gate(m, skipped):
                 errors.append(f"track {tr.get('id')} cut인데 duration_ms={tdur}")
             elif ttype in ("dissolve", "fade") and not (isinstance(tdur, int) and 0 < tdur <= scene_dur):
                 errors.append(f"track {tr.get('id')} {ttype} duration_ms가 1..{scene_dur} 범위가 아님: {tdur!r}")
+            if ttype == "dissolve" and isinstance(tdur, int) and 0 < tdur <= scene_dur:
+                # 겹침 크로스페이드 전제 조건. 못 지키면 fade-in으로 조용히
+                # 바꾸지 않고 거부한다(fail-closed).
+                if scene_idx == 0:
+                    errors.append(f"track {tr.get('id')} dissolve인데 이전 장면이 없음")
+                else:
+                    prev_scene = m["scenes"][scene_idx - 1]
+                    prev_tracks = [t for t in prev_scene.get("tracks", [])
+                                   if t.get("role") == tr.get("role")]
+                    if prev_scene["timeline_end_ms"] != scene["timeline_start_ms"]:
+                        errors.append(
+                            f"track {tr.get('id')} dissolve인데 이전 장면과 연속이 아님")
+                    elif len(prev_tracks) != 1:
+                        errors.append(
+                            f"track {tr.get('id')} dissolve 짝 트랙(role={tr.get('role')})이 "
+                            f"이전 장면에 {len(prev_tracks)}개임")
+                    else:
+                        prev = prev_tracks[0]
+                        prev_asset = assets.get(prev.get("asset_id")) or {}
+                        if prev.get("placement") != tr.get("placement"):
+                            errors.append(
+                                f"track {tr.get('id')} dissolve 짝 트랙 placement가 다름")
+                        if prev["source_end_ms"] + tdur > prev_asset.get("duration_ms", 0):
+                            errors.append(
+                                f"track {tr.get('id')} dissolve 연장 구간이 이전 트랙 "
+                                f"소스 길이를 넘음")
+                        # dissolve tween은 이전 트랙 opacity를 걷어내므로 이전
+                        # 트랙 opacity keyframe과는 충돌한다. 들어오는 트랙
+                        # opacity keyframe은 아래에 깔리는 값이라 충돌하지 않는다.
+                        if any(kf.get("property") == "opacity"
+                               for kf in prev.get("keyframes", [])):
+                            errors.append(
+                                f"track {tr.get('id')} dissolve와 이전 트랙 "
+                                f"opacity keyframe이 충돌함")
             seen_kf = set()
             for kf in tr.get("keyframes", []):
                 prop, interp, value = kf.get("property"), kf.get("interpolation"), kf.get("value")
@@ -352,6 +392,17 @@ def build(manifest_path, out_dir, audio_volume=1.0):
 
     clips, tweens, transitions = [], [], []
     lane = {"top": 0, "bottom_creator": 1, "full": 0, "overlay": 2}
+    # dissolve 겹침: 이전 장면 짝 트랙을 전환 구간만큼 연장한다(게이트 통과 전제).
+    extensions, outgoing_for = {}, {}
+    for idx in range(1, len(m["scenes"])):
+        for tr in m["scenes"][idx]["tracks"]:
+            trans = tr.get("transition_in") or {}
+            if trans.get("type") == "dissolve":
+                prev = next(t for t in m["scenes"][idx - 1]["tracks"]
+                            if t["role"] == tr["role"])
+                extensions[prev["id"]] = max(extensions.get(prev["id"], 0),
+                                             trans["duration_ms"])
+                outgoing_for[tr["id"]] = prev
     for scene in m["scenes"]:
         for tr in scene["tracks"]:
             a = assets[tr["asset_id"]]
@@ -361,7 +412,8 @@ def build(manifest_path, out_dir, audio_volume=1.0):
             clips.append(
                 f'<video id="{html.escape(tr["id"], quote=True)}" class="clip" muted playsinline '
                 f'src="{html.escape(a["origin"], quote=True)}" data-start="{sec(start)}" '
-                f'data-duration="{sec(dur)}" data-media-start="{sec(tr["source_start_ms"])}" '
+                f'data-duration="{sec(dur + extensions.get(tr["id"], 0))}" '
+                f'data-media-start="{sec(tr["source_start_ms"])}" '
                 f'data-track-index="{lane[tr["role"]]}" '
                 f'style="position:absolute;left:{p["x"]}px;top:{p["y"]}px;'
                 f'width:{p["width"]}px;height:{p["height"]}px;object-fit:{tr["fit"]};'
@@ -369,11 +421,20 @@ def build(manifest_path, out_dir, audio_volume=1.0):
             trans = tr.get("transition_in") or {}
             if trans.get("type") == "dissolve":
                 d = trans["duration_ms"]
+                out_tr = outgoing_for[tr["id"]]
+                out_selector = json.dumps(f"#{out_tr['id']}")
+                # 연장된 이전 트랙을 들어오는 트랙 위에 올리고 걷어낸다.
+                # 들어오는 트랙은 불투명하므로 중간에 검게 꺼지지 않는다.
                 tweens.append(
-                    f'tl.fromTo({selector},{{opacity:0}},'
-                    f'{{opacity:1,duration:{sec(d)},ease:"none"}},{sec(start)});')
-                transitions.append({"track": tr["id"], "type": "dissolve", "duration_ms": d,
-                                    "mode": "fade-in (overlap crossfade 미구현)"})
+                    f'tl.set({out_selector},{{zIndex:{p["z"] + 2}}},{sec(start)});')
+                tweens.append(
+                    f'tl.fromTo({out_selector},{{opacity:1}},'
+                    f'{{opacity:0,duration:{sec(d)},ease:"none"}},{sec(start)});')
+                transitions.append(
+                    {"track": tr["id"], "type": "dissolve", "duration_ms": d,
+                     "mode": "overlap crossfade (outgoing extended, "
+                             "fades out over incoming)",
+                     "outgoing_track": out_tr["id"], "overlap_ms": d})
             elif trans.get("type") == "fade":
                 d = trans["duration_ms"]
                 fade_id = f"fade-{tr['id']}"
@@ -416,14 +477,25 @@ def build(manifest_path, out_dir, audio_volume=1.0):
                         f'tl.set({selector},{{{gsap_prop}:{json.dumps(kfs[0]["value"])}}},'
                         f'{sec(start + kfs[0]["at_ms"])});')
 
+    caption_font_px = 72
+    caption_line_height_px = round(caption_font_px * 1.2)
+    caption_top_px = round(canvas["height"] * 0.75)
+    caption_layout = {
+        "top_px": caption_top_px,
+        "font_size_px": caption_font_px,
+        "line_height_px": caption_line_height_px,
+        "bottom_reserve_px": canvas["height"] - caption_top_px - caption_line_height_px,
+        "safe_zone_bottom_reserve_min_px": 360,
+    }
     for cap in m["captions"]:
         for i, w in enumerate(cap["words"]):
             clips.append(
                 f'<div id="cap-{html.escape(cap["id"], quote=True)}-w{i}" class="clip caption-word" '
                 f'data-start="{sec(w["start_ms"])}" data-duration="{sec(w["end_ms"] - w["start_ms"])}" '
                 f'data-track-index="3" data-caption-id="{html.escape(cap["id"], quote=True)}" '
-                f'style="position:absolute;left:0;top:1660px;width:{canvas["width"]}px;'
-                f'text-align:center;font-family:Inter,sans-serif;font-size:72px;font-weight:900;'
+                f'style="position:absolute;left:0;top:{caption_top_px}px;width:{canvas["width"]}px;'
+                f'text-align:center;font-family:Inter,sans-serif;font-size:{caption_font_px}px;'
+                f'line-height:1.2;font-weight:900;'
                 f'color:#fff;text-shadow:0 4px 18px rgba(0,0,0,.85);z-index:10">'
                 f'{html.escape(w["text"])}</div>')
 
@@ -487,6 +559,7 @@ window.__timelines["main"] = tl;
                    "project_dir": str(out), "duration_ms": duration_ms, "fps": fps,
                    "clips": len(clips), "tweens": tweens, "audio_volume": audio_volume,
                    "audio_tracks": audio_tracks, "transitions": transitions,
+                   "caption_layout": caption_layout,
                    "gsap": {"version": GSAP_VERSION, "sha256": gsap_sha,
                             "license": GSAP_LICENSE, "src": "vendor/gsap.min.js"},
                    "validator": "PASS", "skipped_assets": skipped,
