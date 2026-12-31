@@ -55,13 +55,21 @@ footer{border-top:1px solid var(--line);background:var(--panel);padding:10px 14p
 .blk .grip{position:absolute;right:0;top:0;bottom:0;width:12px;cursor:ew-resize;border-right:3px solid rgba(0,217,192,.45);border-radius:8px}
 .ruler{font-size:10px;color:var(--mut);display:flex;justify-content:space-between;margin-bottom:5px;gap:8px;flex-wrap:wrap}
 .ruler .tools button{padding:4px 8px;font-size:11px}
+[hidden]{display:none!important}
+button:disabled,select:disabled{opacity:.45;cursor:not-allowed}
+.sandbox-badge{font-size:11px;color:#2a1a00;background:var(--warn);border-radius:20px;padding:3px 10px;font-weight:900}
+#manifestView{flex:1;display:flex;flex-direction:column;min-height:0}
+.sandbox-banner{background:#3a2a00;color:#ffd97a;border-bottom:1px solid var(--warn);padding:8px 14px;font-size:13px;font-weight:700}
+#manifestFrame{flex:1;width:100%;border:0;background:var(--bg)}
 @media(max-width:1050px){main{grid-template-columns:56px minmax(200px,270px) minmax(0,1fr);overflow:auto}.rail{grid-row:1/3}.panel{max-height:60vh}.props{grid-column:2/-1;max-height:35vh;overflow:auto}}
 @media(max-width:660px){main{grid-template-columns:48px minmax(0,1fr);overflow:auto}.rail{grid-row:1/3}.stage{grid-column:2}.panel{max-height:45vh}.rail button{width:44px}}
 </style></head><body>
 <header>
   <b>✂️ 통합 에디터</b><span class="mode" id="mode">카드뉴스 · 페이지</span>
   <select id="project"></select>
-  <button class="agent" onclick="tab='agent';render()">🤖 로컬 에이전트</button>
+  <button id="agentBtn" class="agent" onclick="tab='agent';render()">🤖 로컬 에이전트</button>
+  <button id="manifestToggle" type="button">🎬 Manifest 타임라인</button>
+  <span id="manifestSandboxBadge" class="sandbox-badge" hidden>⚠ Manifest 샌드박스 — 선택된 릴스 프로젝트 아님</span>
   <button id="save">저장</button><button id="saveAs">새 이름으로 저장</button>
   <button id="validate">검증</button>
   <button id="export" class="acc">내보내기(렌더)</button>
@@ -84,12 +92,18 @@ footer{border-top:1px solid var(--line);background:var(--panel);padding:10px 14p
   </section>
   <section class="props" id="props"></section>
 </main>
+<section id="manifestView" hidden>
+  <div class="sandbox-banner">⚠ Manifest 샌드박스 모드입니다. 아래 화면은 상단에서 선택한 카드/릴스 프로젝트가 아니라 별도 샌드박스 revision을 편집합니다. 기존 프로젝트 저장·검증·내보내기(렌더)·로컬 에이전트와 부모 단축키는 이 모드에서 비활성화됩니다.</div>
+  <iframe id="manifestFrame" title="Manifest 타임라인 샌드박스"></iframe>
+</section>
 <footer id="foot"></footer>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let currentRevision=null;
 const api=(u,o)=>fetch(u,o).then(r=>r.json());
 let kind='card',proj=null,doc=null,idx=0,tab='agent',safe=false,cardSets=[],reelNames=[],history=[],future=[],selLayer=null,draftPreview=true,playing=null,agentNotes=[],dirty=false;
+let manifestMode=false,manifestLoaded=false,legacyModeLabel='';
+const LEGACY_CONTROLS=['project','agentBtn','save','saveAs','validate','export','render-link'];
 function snap(){history.push(JSON.stringify(doc));if(history.length>80)history.shift();future=[];setDirty(true);}
 let autosaveTimer=null;
 function setDirty(v){dirty=v;
@@ -100,7 +114,45 @@ addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='
 function undo(){if(!history.length){msg('되돌릴 게 없어');return;}future.push(JSON.stringify(doc));doc=JSON.parse(history.pop());idx=Math.min(idx,items().length-1);setDirty(true);render();msg('실행 취소됨 (Ctrl+Shift+Z 다시 실행)');}
 function redo(){if(!future.length){msg('다시 실행할 게 없어');return;}history.push(JSON.stringify(doc));doc=JSON.parse(future.pop());idx=Math.min(idx,items().length-1);setDirty(true);render();msg('다시 실행됨');}
 function msg(t){$('#msg').textContent=t;}
+function pauseManifestPlayback(){
+  const frame=$('#manifestFrame');
+  try{
+    const w=frame&&frame.contentWindow;
+    if(w&&typeof w.pausePlayer==='function')w.pausePlayer();
+    const d=w&&w.document;
+    if(d)d.querySelectorAll('video,audio').forEach(m=>m.pause());
+    const nested=d&&d.getElementById('frame');
+    if(nested&&nested.contentDocument)
+      nested.contentDocument.querySelectorAll('video,audio').forEach(m=>m.pause());
+  }catch(e){/* iframe 미로드/접근 불가 시 무시 */}
+}
+function setManifestMode(on){
+  if(on===manifestMode)return;
+  if(on){legacyModeLabel=$('#mode').textContent;stopPlay();}
+  else pauseManifestPlayback();
+  manifestMode=on;
+  // Manifest 모드에서는 기존 프로젝트 컨트롤을 숨기고 비활성화해
+  // 보이는 Manifest와 다른 프로젝트에 변경/렌더가 닿지 않게 한다.
+  LEGACY_CONTROLS.forEach(id=>{const el=document.getElementById(id);
+    if(el){el.hidden=on;el.disabled=on;}});
+  document.querySelector('main').hidden=on;
+  $('#foot').hidden=on;
+  $('#manifestView').hidden=!on;
+  $('#manifestSandboxBadge').hidden=!on;
+  $('#manifestToggle').textContent=on?'← 카드/릴스 편집으로':'🎬 Manifest 타임라인';
+  $('#mode').textContent=on?'Manifest · 타임라인 (샌드박스)':(legacyModeLabel||$('#mode').textContent);
+  if(on&&!manifestLoaded){$('#manifestFrame').src='/manifest-editor';manifestLoaded=true;}
+  msg(on?'Manifest 샌드박스 모드 — 기존 프로젝트 컨트롤·단축키 비활성화됨'
+        :'카드/릴스 편집으로 돌아왔습니다 (기존 편집 상태 유지)');
+}
 document.addEventListener('keydown',e=>{
+  if(manifestMode){
+    // 부모 단축키가 기존 카드/릴스 편집을 조작하지 않게 차단한다.
+    // iframe 내부 입력은 iframe 문서가 받으므로 여기 닿지 않는다.
+    if((e.metaKey||e.ctrlKey)&&['s','z','y','d'].includes(e.key.toLowerCase()))
+      e.preventDefault();
+    return;
+  }
   const tag=(e.target.tagName||'').toLowerCase();
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?redo():undo();return;}
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='y'){e.preventDefault();redo();return;}
@@ -130,6 +182,7 @@ async function init(){
   $('#play').onclick=togglePlay;
   $('#save').onclick=()=>save(); $('#saveAs').onclick=saveAs;
   $('#validate').onclick=validate; $('#export').onclick=exportRender;
+  $('#manifestToggle').onclick=()=>setManifestMode(!manifestMode);
   try{const as=JSON.parse(localStorage.getItem('studio-autosave')||'null');
     if(as&&Date.now()-as.at<86400000&&confirm('자동저장된 미저장 편집이 있어 ('+as.proj+', '+new Date(as.at).toLocaleTimeString()+'). 복구할까?')){
       kind=as.kind;proj=as.proj;doc=as.doc;currentRevision=as.revision||null;idx=0;history=[];future=[];
