@@ -1,0 +1,23 @@
+{
+  "manifest": "manifest-poc.json",
+  "revision": "rev-poc-0001",
+  "project_dir": "out/hf-before",
+  "duration_ms": 18000,
+  "fps": 30.0,
+  "clips": 18,
+  "tweens": [],
+  "audio_volume": 2.525,
+  "gsap": {
+    "version": "3.15.0",
+    "sha256": "92bb9a96476f983d212a2bc4f54c889039c1696dd4461d40a736860938570fbb",
+    "license": "GreenSock Standard License (https://gsap.com/standard-license)",
+    "src": "vendor/gsap.min.js"
+  },
+  "validator": "PASS",
+  "skipped_assets": [],
+  "approvals": {
+    "ai_label": "pending",
+    "asset_rights": "pending",
+    "publish": "pending"
+  }
+}
