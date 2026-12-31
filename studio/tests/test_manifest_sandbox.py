@@ -272,8 +272,7 @@ class EditorManifestModeIsolationTest(unittest.TestCase):
             self.assertIn(f"'{control}'", self.html)
         body = self.function_body("setManifestMode")
         self.assertIn("LEGACY_CONTROLS.forEach", body)
-        self.assertIn("el.hidden=on", body)
-        self.assertIn("el.disabled=on", body)
+        self.assertIn("if(on){el.hidden=true;el.disabled=true;}", body)
         self.assertIn("document.querySelector('main').hidden=on", body)
         self.assertIn("$('#foot').hidden=on", body)
         self.assertIn("$('#manifestView').hidden=!on", body)
@@ -308,6 +307,49 @@ class EditorManifestModeIsolationTest(unittest.TestCase):
             self.assertNotIn(assignment, body)
         self.assertIn("stopPlay()", body)
         self.assertIn("legacyModeLabel=$('#mode').textContent", body)
+
+    def test_leaving_manifest_mode_restores_original_control_state(self):
+        # 원래 숨겨진 render-link·disabled 저장 버튼이 복귀 시 강제로
+        # 활성/표시되지 않도록 진입 전 속성을 저장·복원한다.
+        body = self.function_body("setManifestMode")
+        self.assertIn("legacyControlState[id]={hidden:el.hidden,"
+                      "disabled:!!el.disabled}", body)
+        self.assertIn("el.hidden=saved?saved.hidden:false", body)
+        self.assertIn("el.disabled=saved?saved.disabled:false", body)
+        self.assertIn("if(!on)legacyControlState=null", body)
+        # 저장 시점은 컨트롤을 숨기기 전이어야 한다.
+        self.assertLess(body.index("legacyControlState={}"),
+                        body.index("el.hidden=true"))
+
+    def test_manifest_iframe_has_explicit_light_colors(self):
+        # 다크 배경 부모 안에서 검은 글씨가 묻히지 않도록 iframe과
+        # manifest 문서 양쪽에 배경/글자색을 명시한다.
+        self.assertIn("#manifestFrame{flex:1;width:100%;border:0;"
+                      "background:#f7f7f5;color:#16161a}", self.html)
+        manifest = (pathlib.Path(__file__).resolve().parent.parent
+                    / "manifest.html").read_text()
+        self.assertIn("background:#f7f7f5;color:#16161a", manifest)
+        self.assertIn("textarea{width:100%;height:52px;margin:4px 0 14px;"
+                      "background:#fff;color:#16161a}", manifest)
+
+    def test_pending_play_cancelled_when_leaving_manifest_mode(self):
+        # 재생 확인 요청 진행 중 모드를 나가면 숨겨진 iframe이 뒤늦게
+        # 재생되지 않는다: 부모가 세대 무효화를 호출하고, iframe은
+        # 확인 완료 후 세대가 바뀌었으면 재생 시작을 취소한다.
+        pause = self.function_body("pauseManifestPlayback")
+        self.assertIn("w.suspendManifestPlayback()", pause)
+        manifest = (pathlib.Path(__file__).resolve().parent.parent
+                    / "manifest.html").read_text()
+        self.assertIn("function suspendManifestPlayback(){", manifest)
+        self.assertIn("playbackGeneration++;", manifest)
+        play = manifest[manifest.index("async function playPlayer()"):]
+        self.assertIn("const generation=playbackGeneration;", play)
+        self.assertLess(play.index("await verifyServerRevisionBeforePlay()"),
+                        play.index("generation!==playbackGeneration"))
+        self.assertLess(play.index("generation!==playbackGeneration"),
+                        play.index("player.playing=true"))
+        restart = manifest[manifest.index("$('restart').addEventListener"):]
+        self.assertIn("if(generation!==playbackGeneration)return;", restart)
 
     def test_manifest_iframe_lazy_loaded_once(self):
         body = self.function_body("setManifestMode")
