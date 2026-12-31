@@ -4,29 +4,53 @@
   S3-karaoke word cue, 오디오 트랙을 HyperFrames clip으로 변환한다.
 - 렌더 전 manifest validator(jsonschema+semantic)+자산 해시+PoC 게이트를 통과해야 한다.
   approvals가 pending이어도 로컬 PoC 렌더만 허용하고 게시 경로는 열지 않는다(fail-closed).
+- 지원 연산만 허용한다(fail-closed): 안전한 ID(영문 시작, 영숫자/-/_), 안전한 상대 경로,
+  transition cut/dissolve/fade, keyframe opacity/scale/x/y/rotation_deg,
+  interpolation hold/linear/ease_in_out(->power2.inOut). 그 외 값은 조용히 무시하거나
+  다른 연산으로 바꾸지 않고 렌더를 중단한다.
+- fixture 자산은 렌더 대상이 아니다. verify에서 skip된 자산이 있으면 존재하지 않는
+  파일을 링크하지 않고 중단한다.
+- 오디오 볼륨은 트랙별 gain_db를 반영한다: data-volume = --audio-volume * 10^(gain_db/20).
+- GSAP 로컬 번들은 쓰기 전에 버전 헤더와 고정 SHA-256을 강제 검증한다.
+  불일치면 index.html을 쓰거나 복사하지 않고 중단한다.
 - 알려진 제한: 장면이 연속(겹침 없음)이라 dissolve는 겹침 크로스페이드가 아니라
-  들어오는 트랙의 fade-in으로 구현된다. manifest에 overlap 구간이 생기면 교체할 것.
+  들어오는 트랙의 fade-in으로 구현된다. summary의 transitions에 그 사실을 명시한다.
+  fade는 검은 오버레이가 걷히는 fade-from-black으로 구현한다.
 사용: python3 hyperframes_adapter.py <manifest.json> <out_project_dir> [--audio-volume 1.0]
 """
 import argparse
 import hashlib
 import html
 import json
+import math
 import pathlib
+import re
 import shutil
 import sys
 
 # GSAP 로컬 번들 (CDN 의존 제거, 재현성·오프라인 안정성)
 # - version: 3.15.0 (파일 헤더 "GSAP 3.15.0" 기준, HyperFrames 0.10.78 vendored 사본)
-# - sha256: 92bb9a96476f983d212a2bc4f54c889039c1696dd4461d40a736860938570fbb
+# - sha256: 아래 고정값과 다르면 복사하지 않는다 (npm gsap 3.15.0 대조 완료)
 # - license: Copyright 2026 GreenSock, https://gsap.com/standard-license
 GSAP_VENDOR = pathlib.Path(__file__).resolve().parent / "vendor" / "gsap-3.15.0" / "gsap.min.js"
 GSAP_VERSION = "3.15.0"
+GSAP_SHA256 = "92bb9a96476f983d212a2bc4f54c889039c1696dd4461d40a736860938570fbb"
 GSAP_LICENSE = "GreenSock Standard License (https://gsap.com/standard-license)"
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "manifest"))
-from validate_manifest import validate, verify_asset_files  # noqa: E402
+from validate_manifest import validate, verify_asset_files, _safe_relative_origin  # noqa: E402
+
+SAFE_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+SUPPORTED_TRANSITIONS = {"cut", "dissolve", "fade"}
+SUPPORTED_FITS = {"cover", "contain", "fill"}
+SUPPORTED_ROLES = {"top", "bottom_creator", "full", "overlay"}
+SUPPORTED_VIDEO_KINDS = {"video", "i2v", "t2v"}
+# manifest keyframe property -> GSAP property
+KEYFRAME_PROPS = {"opacity": "opacity", "scale": "scale", "x": "x", "y": "y",
+                  "rotation_deg": "rotation"}
+# manifest interpolation -> GSAP ease (hold는 tween이 아니라 set으로 처리)
+INTERPOLATION_EASE = {"linear": "none", "ease_in_out": "power2.inOut"}
 
 
 def poc_gate(m):
@@ -40,85 +64,232 @@ def poc_gate(m):
     return errors
 
 
+def schema_errors(m):
+    """jsonschema 검증. 스키마/라이브러리가 없으면 건너뛰지 않고 실패로 처리한다."""
+    schema_path = HERE.parent / "manifest" / "manifest.schema.json"
+    try:
+        import jsonschema
+    except ImportError:
+        return ["jsonschema 미설치: 스키마 검증을 건너뛰지 않음(fail-closed)"]
+    if not schema_path.is_file():
+        return [f"manifest schema 없음: {schema_path}"]
+    try:
+        jsonschema.validate(m, json.loads(schema_path.read_text()))
+    except Exception as e:  # jsonschema.ValidationError 등
+        return [f"jsonschema FAIL: {e}"]
+    return []
+
+
+def verify_gsap():
+    """쓰기 전 GSAP 버전 헤더 + 고정 해시 강제 검증. 통과 시 sha256 반환."""
+    if not GSAP_VENDOR.is_file():
+        raise SystemExit(f"GSAP 번들 없음, 렌더 중단(fail-closed): {GSAP_VENDOR}")
+    data = GSAP_VENDOR.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != GSAP_SHA256:
+        raise SystemExit(
+            f"GSAP sha256 불일치, 복사하지 않고 중단(fail-closed): "
+            f"expected {GSAP_SHA256}, got {digest}")
+    if f"GSAP {GSAP_VERSION}".encode() not in data[:512]:
+        raise SystemExit(
+            f"GSAP 버전 헤더 불일치, 복사하지 않고 중단(fail-closed): "
+            f"expected 'GSAP {GSAP_VERSION}' in file header")
+    return digest
+
+
+def adapter_gate(m, skipped):
+    """어댑터가 실제로 지원하는 연산/값만 허용한다. 미지원은 무시하지 않고 거부."""
+    errors = []
+    if skipped:
+        errors.append(f"fixture 자산은 렌더 대상이 아님(존재하지 않는 파일 링크 금지): {skipped}")
+
+    def check_id(value, label):
+        if not isinstance(value, str) or not SAFE_ID.match(value):
+            errors.append(f"{label} id가 안전하지 않음(영문 시작, 영숫자/-/_만 허용): {value!r}")
+
+    check_id(m.get("project", {}).get("id"), "project")
+    check_id(m.get("revision", {}).get("id"), "revision")
+    assets = {a["id"]: a for a in m.get("assets", [])}
+    for a in m.get("assets", []):
+        check_id(a.get("id"), "asset")
+        if not _safe_relative_origin(a.get("origin")):
+            errors.append(f"asset {a.get('id')} origin이 안전한 상대 경로가 아님: {a.get('origin')!r}")
+
+    for scene in m.get("scenes", []):
+        check_id(scene.get("id"), "scene")
+        scene_dur = scene["timeline_end_ms"] - scene["timeline_start_ms"]
+        for tr in scene.get("tracks", []):
+            check_id(tr.get("id"), "track")
+            if tr.get("role") not in SUPPORTED_ROLES:
+                errors.append(f"track {tr.get('id')} role 미지원: {tr.get('role')!r}")
+            if tr.get("fit") not in SUPPORTED_FITS:
+                errors.append(f"track {tr.get('id')} fit 미지원: {tr.get('fit')!r}")
+            a = assets.get(tr.get("asset_id"))
+            if a is not None and a.get("kind") not in SUPPORTED_VIDEO_KINDS:
+                errors.append(f"track {tr.get('id')} asset kind 미지원(video/i2v/t2v만): {a.get('kind')!r}")
+            trans = tr.get("transition_in") or {}
+            ttype, tdur = trans.get("type"), trans.get("duration_ms")
+            if ttype not in SUPPORTED_TRANSITIONS:
+                errors.append(f"track {tr.get('id')} transition 미지원: {ttype!r}")
+            elif ttype == "cut" and tdur:
+                errors.append(f"track {tr.get('id')} cut인데 duration_ms={tdur}")
+            elif ttype in ("dissolve", "fade") and not (isinstance(tdur, int) and 0 < tdur <= scene_dur):
+                errors.append(f"track {tr.get('id')} {ttype} duration_ms가 1..{scene_dur} 범위가 아님: {tdur!r}")
+            seen_kf = set()
+            for kf in tr.get("keyframes", []):
+                prop, interp, value = kf.get("property"), kf.get("interpolation"), kf.get("value")
+                if prop not in KEYFRAME_PROPS:
+                    errors.append(f"track {tr.get('id')} keyframe property 미지원: {prop!r}")
+                if interp != "hold" and interp not in INTERPOLATION_EASE:
+                    errors.append(f"track {tr.get('id')} keyframe interpolation 미지원: {interp!r}")
+                if not isinstance(value, (int, float)) or isinstance(value, bool) \
+                        or not math.isfinite(value):
+                    errors.append(f"track {tr.get('id')} keyframe value가 유한한 숫자가 아님: {value!r}")
+                elif prop == "opacity" and not (0 <= value <= 1):
+                    errors.append(f"track {tr.get('id')} opacity 범위 밖(0..1): {value}")
+                elif prop == "scale" and not (0 < value <= 10):
+                    errors.append(f"track {tr.get('id')} scale 범위 밖(0..10): {value}")
+                key = (prop, kf.get("at_ms"))
+                if key in seen_kf:
+                    errors.append(f"track {tr.get('id')} keyframe 중복: {key}")
+                seen_kf.add(key)
+
+    for cap in m.get("captions", []):
+        check_id(cap.get("id"), "caption")
+        if cap.get("style") != "S3-karaoke":
+            errors.append(f"caption {cap.get('id')} style 미지원: {cap.get('style')!r}")
+
+    for tr in m.get("audio", {}).get("tracks", []):
+        check_id(tr.get("id"), "audio track")
+        if tr.get("role") not in ("voice", "music"):
+            errors.append(f"audio track {tr.get('id')} role 미지원: {tr.get('role')!r}")
+        gain = tr.get("gain_db")
+        if not isinstance(gain, (int, float)) or isinstance(gain, bool) \
+                or not math.isfinite(gain) or not (-60 <= gain <= 12):
+            errors.append(f"audio track {tr.get('id')} gain_db 범위 밖(-60..12): {gain!r}")
+        a = assets.get(tr.get("asset_id"))
+        if a is not None and a.get("kind") != "audio":
+            errors.append(f"audio track {tr.get('id')} asset kind가 audio가 아님: {a.get('kind')!r}")
+    return errors
+
+
 def sec(ms):
     return f"{ms / 1000:.3f}".rstrip("0").rstrip(".") or "0"
 
 
+def num(value):
+    return f"{value:.6f}".rstrip("0").rstrip(".") or "0"
+
+
 def build(manifest_path, out_dir, audio_volume=1.0):
+    if not isinstance(audio_volume, (int, float)) or isinstance(audio_volume, bool) \
+            or not math.isfinite(audio_volume) or not (0 <= audio_volume <= 10):
+        raise SystemExit(f"--audio-volume 범위 밖(0..10), 렌더 중단(fail-closed): {audio_volume!r}")
+    out = pathlib.Path(out_dir)
+    if out.resolve() == HERE or HERE.is_relative_to(out.resolve()):
+        raise SystemExit(f"out_dir가 어댑터 소스를 덮을 수 있음, 렌더 중단(fail-closed): {out_dir}")
+
     m = json.loads(pathlib.Path(manifest_path).read_text())
-    errors = validate(m) + poc_gate(m)
+    errors = schema_errors(m) + validate(m) + poc_gate(m)
     file_errors, skipped = verify_asset_files(m, HERE)
-    errors += file_errors
+    errors += file_errors + adapter_gate(m, skipped)
     if errors:
         raise SystemExit(f"manifest 검증 실패, 렌더 중단(fail-closed): {errors}")
     if m["approvals"].get("publish") == "approved":
         raise SystemExit("publish approved manifest는 이 PoC 어댑터로 렌더하지 않음")
+    # 어떤 파일도 쓰기 전에 GSAP 고정 버전/해시를 강제 검증한다.
+    gsap_sha = verify_gsap()
 
     assets = {a["id"]: a for a in m["assets"]}
     canvas = m["canvas"]
     duration_ms = max(s["timeline_end_ms"] for s in m["scenes"])
     fps = canvas["fps"]["numerator"] / canvas["fps"]["denominator"]
 
-    clips, tweens = [], []
-    lane = {"top": 0, "bottom_creator": 1}
+    clips, tweens, transitions = [], [], []
+    lane = {"top": 0, "bottom_creator": 1, "full": 0, "overlay": 2}
     for scene in m["scenes"]:
         for tr in scene["tracks"]:
             a = assets[tr["asset_id"]]
             p = tr["placement"]
             start, dur = scene["timeline_start_ms"], scene["timeline_end_ms"] - scene["timeline_start_ms"]
+            selector = json.dumps(f"#{tr['id']}")
             clips.append(
-                f'<video id="{tr["id"]}" class="clip" muted playsinline '
-                f'src="{html.escape(a["origin"])}" data-start="{sec(start)}" '
+                f'<video id="{html.escape(tr["id"], quote=True)}" class="clip" muted playsinline '
+                f'src="{html.escape(a["origin"], quote=True)}" data-start="{sec(start)}" '
                 f'data-duration="{sec(dur)}" data-media-start="{sec(tr["source_start_ms"])}" '
-                f'data-track-index="{lane.get(tr["role"], 2)}" '
+                f'data-track-index="{lane[tr["role"]]}" '
                 f'style="position:absolute;left:{p["x"]}px;top:{p["y"]}px;'
                 f'width:{p["width"]}px;height:{p["height"]}px;object-fit:{tr["fit"]};'
                 f'z-index:{p["z"] + 1}"></video>')
             trans = tr.get("transition_in") or {}
-            if trans.get("type") == "dissolve" and trans.get("duration_ms"):
+            if trans.get("type") == "dissolve":
                 d = trans["duration_ms"]
                 tweens.append(
-                    f'tl.fromTo("#{tr["id"]}",{{opacity:0}},'
+                    f'tl.fromTo({selector},{{opacity:0}},'
                     f'{{opacity:1,duration:{sec(d)},ease:"none"}},{sec(start)});')
+                transitions.append({"track": tr["id"], "type": "dissolve", "duration_ms": d,
+                                    "mode": "fade-in (overlap crossfade 미구현)"})
+            elif trans.get("type") == "fade":
+                d = trans["duration_ms"]
+                fade_id = f"fade-{tr['id']}"
+                clips.append(
+                    f'<div id="{html.escape(fade_id, quote=True)}" class="clip" '
+                    f'data-start="{sec(start)}" data-duration="{sec(d)}" '
+                    f'data-track-index="5" '
+                    f'style="position:absolute;left:{p["x"]}px;top:{p["y"]}px;'
+                    f'width:{p["width"]}px;height:{p["height"]}px;background:#000;'
+                    f'z-index:{p["z"] + 2}"></div>')
+                tweens.append(
+                    f'tl.fromTo({json.dumps("#" + fade_id)},{{opacity:1}},'
+                    f'{{opacity:0,duration:{sec(d)},ease:"none"}},{sec(start)});')
+                transitions.append({"track": tr["id"], "type": "fade", "duration_ms": d,
+                                    "mode": "fade-from-black overlay"})
             by_prop = {}
             for kf in tr.get("keyframes", []):
                 by_prop.setdefault(kf["property"], []).append(kf)
             for prop, kfs in by_prop.items():
+                gsap_prop = KEYFRAME_PROPS[prop]
                 kfs.sort(key=lambda k: k["at_ms"])
                 for prev, cur in zip(kfs, kfs[1:]):
                     if cur["interpolation"] == "hold":
                         tweens.append(
-                            f'tl.set("#{tr["id"]}",{{{prop}:{cur["value"]}}},'
+                            f'tl.set({selector},{{{gsap_prop}:{json.dumps(cur["value"])}}},'
                             f'{sec(start + cur["at_ms"])});')
                     else:
+                        ease = INTERPOLATION_EASE[cur["interpolation"]]
                         tweens.append(
-                            f'tl.fromTo("#{tr["id"]}",{{{prop}:{prev["value"]}}},'
-                            f'{{{prop}:{cur["value"]},duration:{sec(cur["at_ms"] - prev["at_ms"])},'
-                            f'ease:"none"}},{sec(start + prev["at_ms"])});')
+                            f'tl.fromTo({selector},{{{gsap_prop}:{json.dumps(prev["value"])}}},'
+                            f'{{{gsap_prop}:{json.dumps(cur["value"])},'
+                            f'duration:{sec(cur["at_ms"] - prev["at_ms"])},'
+                            f'ease:"{ease}"}},{sec(start + prev["at_ms"])});')
                 if len(kfs) == 1:
                     tweens.append(
-                        f'tl.set("#{tr["id"]}",{{{prop}:{kfs[0]["value"]}}},'
+                        f'tl.set({selector},{{{gsap_prop}:{json.dumps(kfs[0]["value"])}}},'
                         f'{sec(start + kfs[0]["at_ms"])});')
 
     for cap in m["captions"]:
         for i, w in enumerate(cap["words"]):
             clips.append(
-                f'<div id="cap-{cap["id"]}-w{i}" class="clip caption-word" '
+                f'<div id="cap-{html.escape(cap["id"], quote=True)}-w{i}" class="clip caption-word" '
                 f'data-start="{sec(w["start_ms"])}" data-duration="{sec(w["end_ms"] - w["start_ms"])}" '
-                f'data-track-index="3" data-caption-id="{cap["id"]}" '
+                f'data-track-index="3" data-caption-id="{html.escape(cap["id"], quote=True)}" '
                 f'style="position:absolute;left:0;top:1660px;width:{canvas["width"]}px;'
                 f'text-align:center;font-family:Inter,sans-serif;font-size:72px;font-weight:900;'
                 f'color:#fff;text-shadow:0 4px 18px rgba(0,0,0,.85);z-index:10">'
                 f'{html.escape(w["text"])}</div>')
 
+    audio_tracks = []
     for tr in m["audio"]["tracks"]:
         a = assets[tr["asset_id"]]
+        volume = audio_volume * 10 ** (tr["gain_db"] / 20)
+        audio_tracks.append({"id": tr["id"], "gain_db": tr["gain_db"], "volume": round(volume, 6)})
         clips.append(
-            f'<audio id="audio-{tr["id"]}" class="clip" src="{html.escape(a["origin"])}" '
+            f'<audio id="audio-{html.escape(tr["id"], quote=True)}" class="clip" '
+            f'src="{html.escape(a["origin"], quote=True)}" '
             f'data-start="{sec(tr["timeline_start_ms"])}" '
             f'data-duration="{sec(tr["timeline_end_ms"] - tr["timeline_start_ms"])}" '
             f'data-media-start="{sec(tr["source_start_ms"])}" data-track-index="4" '
-            f'data-volume="{audio_volume}"></audio>')
+            f'data-volume="{num(volume)}"></audio>')
 
     doc = f"""<!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8"><title>{html.escape(m['project']['title'])}</title></head>
@@ -137,21 +308,27 @@ window.__timelines["main"] = tl;
 </script>
 </body></html>
 """
-    out = pathlib.Path(out_dir)
     (out / "assets").mkdir(parents=True, exist_ok=True)
+    out_resolved = out.resolve()
     for a in m["assets"]:
         src, dst = HERE / a["origin"], out / a["origin"]
+        # dst 자체는 기존 심볼릭 링크라 resolve하면 원본을 가리키므로 부모만 검증한다.
+        if not src.resolve().is_relative_to(HERE) \
+                or not dst.parent.resolve().is_relative_to(out_resolved):
+            raise SystemExit(f"asset 경로가 허용 범위를 벗어남, 렌더 중단(fail-closed): {a['origin']}")
         dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.is_symlink() or dst.exists():
             dst.unlink()
-        dst.symlink_to(src.resolve())
+        # 심볼릭 링크는 HyperFrames 렌더가 "프로젝트 폴더 밖"으로 판정해
+        # 미디어를 누락시킨다(2026-12-31 실렌더 확인). 실제 파일로 복사한다.
+        shutil.copyfile(src, dst)
     (out / "index.html").write_text(doc)
-    gsap_sha = hashlib.sha256(GSAP_VENDOR.read_bytes()).hexdigest()
     (out / "vendor").mkdir(parents=True, exist_ok=True)
     shutil.copyfile(GSAP_VENDOR, out / "vendor" / "gsap.min.js")
     summary = {"manifest": str(manifest_path), "revision": m["revision"]["id"],
                "project_dir": str(out), "duration_ms": duration_ms, "fps": fps,
                "clips": len(clips), "tweens": tweens, "audio_volume": audio_volume,
+               "audio_tracks": audio_tracks, "transitions": transitions,
                "gsap": {"version": GSAP_VERSION, "sha256": gsap_sha,
                         "license": GSAP_LICENSE, "src": "vendor/gsap.min.js"},
                "validator": "PASS", "skipped_assets": skipped,
