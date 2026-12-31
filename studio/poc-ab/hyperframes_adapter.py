@@ -13,6 +13,10 @@
 - 오디오 볼륨은 트랙별 gain_db를 반영한다: data-volume = --audio-volume * 10^(gain_db/20).
 - GSAP 로컬 번들은 쓰기 전에 버전 헤더와 고정 SHA-256을 강제 검증한다.
   불일치면 index.html을 쓰거나 복사하지 않고 중단한다.
+- 출력 폴더는 프로젝트 전용이어야 한다: 기존 비어 있지 않은 out_dir는 같은
+  project id의 검증된 소유 마커가 있을 때만 교체하고, 관리되지 않은 기존
+  폴더·다른 프로젝트 폴더·소스 트리(HERE) 내부/상위 경로·manifest를 포함하는
+  경로는 교체하지 않고 중단한다(fail-closed).
 - 알려진 제한: 장면이 연속(겹침 없음)이라 dissolve는 겹침 크로스페이드가 아니라
   들어오는 트랙의 fade-in으로 구현된다. summary의 transitions에 그 사실을 명시한다.
   fade는 검은 오버레이가 걷히는 fade-from-black으로 구현한다.
@@ -55,7 +59,10 @@ KEYFRAME_PROPS = {"opacity": "opacity", "scale": "scale", "x": "x", "y": "y",
 INTERPOLATION_EASE = {"linear": "none", "ease_in_out": "power2.inOut"}
 # 어댑터가 직접 생성하는 출력 경로. 자산 origin이 여기와 겹치면 생성 파일이
 # 자산을 덮어써 해시 검증이 무의미해지므로 거부한다.
-RESERVED_OUTPUT_PATHS = {"index.html", "adapter-summary.json", "vendor/gsap.min.js"}
+OWNERSHIP_MARKER = ".hyperframes-adapter-owned.json"
+OWNERSHIP_MARKER_VERSION = 1
+RESERVED_OUTPUT_PATHS = {"index.html", "adapter-summary.json", "vendor/gsap.min.js",
+                         OWNERSHIP_MARKER}
 RESERVED_OUTPUT_DIRS = {"vendor"}
 
 
@@ -242,14 +249,59 @@ def _assert_no_symlink_components(path):
                 f"out_dir 경로에 심볼릭 링크 구성 요소가 있음, 렌더 중단(fail-closed): {cur}")
 
 
-def _install_staging(stage, out):
+def _assert_replaceable_out_dir(out, project_id, manifest_path):
+    """기존 out_dir를 통째로 교체해도 되는지 검증한다 (fail-closed).
+
+    - 소스 트리(HERE)의 내부·상위 경로나 manifest를 포함하는 경로는 거부한다.
+    - 존재하지 않거나 비어 있는 폴더만 새로 쓸 수 있다.
+    - 비어 있지 않은 기존 폴더는 같은 project id의 소유 마커가 실제 파일로
+      존재하고 내용이 정확히 일치할 때만 교체한다. 관리되지 않은 폴더나
+      다른 프로젝트의 폴더는 무관한 파일(sentinel 등)이 사라질 수 있어 거부한다.
+    """
+    _assert_no_symlink_components(out)
+    if out == pathlib.Path(out.anchor):
+        raise SystemExit(f"out_dir가 파일시스템 루트임, 렌더 중단(fail-closed): {out}")
+    if out == HERE or HERE.is_relative_to(out) or out.is_relative_to(HERE):
+        raise SystemExit(
+            f"out_dir가 어댑터 소스 트리 내부/상위 경로임, 렌더 중단(fail-closed): {out}")
+    manifest_abs = pathlib.Path(os.path.abspath(manifest_path))
+    if manifest_abs == out or manifest_abs.is_relative_to(out):
+        raise SystemExit(
+            f"out_dir가 manifest를 포함함, 렌더 중단(fail-closed): {out}")
+    if not out.exists() and not out.is_symlink():
+        return
+    if out.is_symlink() or not out.is_dir():
+        raise SystemExit(
+            f"기존 out_dir가 디렉터리가 아님, 교체 거부(fail-closed): {out}")
+    if not any(out.iterdir()):
+        return
+    marker = out / OWNERSHIP_MARKER
+    if marker.is_symlink() or not marker.is_file() or marker.stat().st_size > 4096:
+        raise SystemExit(
+            f"기존 out_dir에 검증된 소유 마커가 없음, 관리되지 않은 폴더 교체 거부"
+            f"(fail-closed): {out}")
+    try:
+        data = json.loads(marker.read_text())
+    except (OSError, ValueError):
+        data = None
+    expected = {"tool": "hyperframes_adapter",
+                "marker_version": OWNERSHIP_MARKER_VERSION,
+                "project_id": project_id}
+    if data != expected:
+        raise SystemExit(
+            f"기존 out_dir 소유 마커가 이 프로젝트와 일치하지 않음, 교체 거부"
+            f"(fail-closed): {out}")
+
+
+def _install_staging(stage, out, project_id, manifest_path):
     """staging을 out으로 원자적으로 교체한다 (같은 파일시스템 내 rename).
 
     기존 out은 백업 이름으로 옮긴 뒤 staging을 제자리로 rename하고,
     성공하면 백업을 지운다. 실패하면 백업을 되돌린다. 링크를 따라가지
     않으므로 기존 out 안의 링크가 가리키는 외부 파일은 건드리지 않는다.
+    교체 직전에도 소유 마커를 재검증해 빌드 도중 바뀐 폴더를 지우지 않는다.
     """
-    _assert_no_symlink_components(out)
+    _assert_replaceable_out_dir(out, project_id, manifest_path)
     backup = None
     if out.exists() or out.is_symlink():
         backup = out.parent / f".hf-backup-{os.getpid()}-{next(tempfile._get_candidate_names())}"
@@ -280,9 +332,6 @@ def build(manifest_path, out_dir, audio_volume=1.0):
             or not math.isfinite(audio_volume) or not (0 <= audio_volume <= 10):
         raise SystemExit(f"--audio-volume 범위 밖(0..10), 렌더 중단(fail-closed): {audio_volume!r}")
     out = pathlib.Path(out_dir)
-    if out.resolve() == HERE or HERE.is_relative_to(out.resolve()):
-        raise SystemExit(f"out_dir가 어댑터 소스를 덮을 수 있음, 렌더 중단(fail-closed): {out_dir}")
-
     m = json.loads(pathlib.Path(manifest_path).read_text())
     errors = schema_errors(m) + validate(m) + poc_gate(m)
     file_errors, skipped = verify_asset_files(m, HERE)
@@ -291,7 +340,9 @@ def build(manifest_path, out_dir, audio_volume=1.0):
         raise SystemExit(f"manifest 검증 실패, 렌더 중단(fail-closed): {errors}")
     if m["approvals"].get("publish") == "approved":
         raise SystemExit("publish approved manifest는 이 PoC 어댑터로 렌더하지 않음")
-    # 어떤 파일도 쓰기 전에 GSAP 고정 버전/해시를 강제 검증한다.
+    # 어떤 파일도 쓰기 전에 출력 폴더 소유권과 GSAP 고정 버전/해시를 강제 검증한다.
+    out_abs = pathlib.Path(os.path.abspath(out_dir))
+    _assert_replaceable_out_dir(out_abs, m["project"]["id"], manifest_path)
     gsap_sha = verify_gsap()
 
     assets = {a["id"]: a for a in m["assets"]}
@@ -409,10 +460,9 @@ window.__timelines["main"] = tl;
     # 안전한 staging: 먼저 임시 디렉터리에 전부 쓰고, 심볼릭 링크를 따라가지
     # 않는 설치 단계로만 out에 반영한다 (기존 index.html 링크로 외부 파일
     # 덮어쓰기 방지).
-    out_abs = out if out.is_absolute() else pathlib.Path.cwd() / out
-    _assert_no_symlink_components(out_abs)
+    _assert_replaceable_out_dir(out_abs, m["project"]["id"], manifest_path)
     out_abs.parent.mkdir(parents=True, exist_ok=True)
-    _assert_no_symlink_components(out_abs)
+    _assert_replaceable_out_dir(out_abs, m["project"]["id"], manifest_path)
     stage = pathlib.Path(tempfile.mkdtemp(dir=out_abs.parent, prefix=".hf-stage-"))
     try:
         for a in m["assets"]:
@@ -424,6 +474,11 @@ window.__timelines["main"] = tl;
             # 심볼릭 링크는 HyperFrames 렌더가 "프로젝트 폴더 밖"으로 판정해
             # 미디어를 누락시킨다(2026-12-31 실렌더 확인). 실제 파일로 복사한다.
             _copy_asset_verified(src, dst, a.get("sha256"), a["origin"])
+        (stage / OWNERSHIP_MARKER).write_text(json.dumps(
+            {"tool": "hyperframes_adapter",
+             "marker_version": OWNERSHIP_MARKER_VERSION,
+             "project_id": m["project"]["id"]},
+            ensure_ascii=False, indent=2) + "\n")
         (stage / "index.html").write_text(doc)
         (stage / "vendor").mkdir(parents=True, exist_ok=True)
         shutil.copyfile(GSAP_VENDOR, stage / "vendor" / "gsap.min.js")
@@ -435,9 +490,10 @@ window.__timelines["main"] = tl;
                    "gsap": {"version": GSAP_VERSION, "sha256": gsap_sha,
                             "license": GSAP_LICENSE, "src": "vendor/gsap.min.js"},
                    "validator": "PASS", "skipped_assets": skipped,
+                   "ownership_marker": OWNERSHIP_MARKER,
                    "approvals": m["approvals"]}
         summary_path_stage.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
-        _install_staging(stage, out_abs)
+        _install_staging(stage, out_abs, m["project"]["id"], manifest_path)
     finally:
         if stage.exists():
             shutil.rmtree(stage, ignore_errors=True)
