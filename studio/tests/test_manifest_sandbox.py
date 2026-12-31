@@ -1,4 +1,5 @@
-"""manifest 샌드박스 UI 연결 검증: 편집->저장->preview->undo/재열기->동일 revision export."""
+"""manifest 샌드박스 UI 연결 검증: 편집->저장->preview->undo/redo/재열기
+->동일 revision export, revision 충돌 fail-closed."""
 import copy
 import hashlib
 import json
@@ -18,6 +19,25 @@ class ManifestSandboxTest(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def edited_doc(self, word):
+        doc = copy.deepcopy(self.sb.current()["manifest"])
+        doc["captions"][0]["words"][0]["text"] = word
+        doc["captions"][0]["text"] = " ".join(
+            w["text"] for w in doc["captions"][0]["words"])
+        return doc
+
+    def assert_conflict_unchanged(self, fn, revision):
+        """409로 거부되고 current revision/해시가 그대로인지 확인한다."""
+        before = self.sb.current()
+        self.assertEqual(before["revision"], revision)
+        with self.assertRaises(SandboxError) as ctx:
+            fn()
+        self.assertEqual(ctx.exception.status, 409)
+        after = self.sb.current()
+        self.assertEqual(after["revision"], revision)
+        self.assertEqual(after["manifest_sha256"],
+                         before["manifest_sha256"])
 
     def test_edit_save_preview_undo_reopen_export_same_revision(self):
         cur = self.sb.current()
@@ -107,6 +127,88 @@ class ManifestSandboxTest(unittest.TestCase):
                 / "manifest.html").read_text()
         self.assertNotIn("innerHTML", html)
         self.assertIn("base_revision:revision", html)
+        self.assertIn("/api/manifest/sandbox/redo", html)
+
+    def test_redo_chain_and_invalidation_on_new_save(self):
+        seed_rev = self.sb.current()["revision"]
+        # undo한 적 없으면 redo 없음
+        self.assertFalse(self.sb.current()["can_redo"])
+        self.assert_conflict_unchanged(
+            lambda: self.sb.redo(seed_rev), seed_rev)
+
+        rev1 = self.sb.save(self.edited_doc("첫째"), seed_rev)["revision"]
+        rev2 = self.sb.save(self.edited_doc("둘째"), rev1)["revision"]
+        # 저장 직후에는 redo 대상이 없다
+        self.assert_conflict_unchanged(lambda: self.sb.redo(rev2), rev2)
+
+        self.assertEqual(self.sb.undo(rev2)["revision"], rev1)
+        cur = self.sb.current()
+        self.assertTrue(cur["can_redo"])
+        self.assertEqual(cur["redo_revision"], rev2)
+        self.assertEqual(self.sb.undo(rev1)["revision"], seed_rev)
+        # 두 단계 undo 뒤 redo를 두 번 밟아 원래 revision으로 복귀
+        self.assertEqual(self.sb.redo(seed_rev)["revision"], rev1)
+        redone = self.sb.redo(rev1)
+        self.assertEqual(redone["revision"], rev2)
+        self.assertFalse(redone["can_redo"])
+        self.assert_conflict_unchanged(lambda: self.sb.redo(rev2), rev2)
+
+        # undo 뒤 새 저장이 생기면 옛 가지 redo는 무효화된다
+        self.assertEqual(self.sb.undo(rev2)["revision"], rev1)
+        rev3 = self.sb.save(self.edited_doc("셋째"), rev1)["revision"]
+        self.assertNotEqual(rev3, rev2)
+        cur = self.sb.current()
+        self.assertFalse(cur["can_redo"])
+        self.assertIsNone(cur["redo_revision"])
+        self.assert_conflict_unchanged(lambda: self.sb.redo(rev3), rev3)
+
+    def test_revision_conflicts_fail_closed_without_changing_current(self):
+        seed_rev = self.sb.current()["revision"]
+        rev1 = self.sb.save(self.edited_doc("충돌"), seed_rev)["revision"]
+        # stale base 저장 / stale revision preview(미생성)·export /
+        # stale 탭 undo·redo는 전부 409이고 current는 그대로다
+        self.assert_conflict_unchanged(
+            lambda: self.sb.save(self.edited_doc("덮기"), seed_rev), rev1)
+        self.assert_conflict_unchanged(
+            lambda: self.sb.preview(seed_rev), rev1)
+        self.assert_conflict_unchanged(
+            lambda: self.sb.export(seed_rev), rev1)
+        self.assert_conflict_unchanged(
+            lambda: self.sb.undo(seed_rev), rev1)
+        self.assert_conflict_unchanged(
+            lambda: self.sb.redo(seed_rev), rev1)
+        # base_revision 누락(None)도 충돌로 거부한다
+        self.assert_conflict_unchanged(lambda: self.sb.undo(None), rev1)
+        self.assert_conflict_unchanged(lambda: self.sb.redo(None), rev1)
+        self.assert_conflict_unchanged(
+            lambda: self.sb.save(self.edited_doc("누락"), None), rev1)
+
+        # 정상 undo 뒤 stale base redo는 거부되고, 맞는 base redo는 된다
+        self.assertEqual(self.sb.undo(rev1)["revision"], seed_rev)
+        self.assert_conflict_unchanged(
+            lambda: self.sb.redo(rev1), seed_rev)
+        self.assertEqual(self.sb.redo(seed_rev)["revision"], rev1)
+
+    def test_tampered_redo_stack_rejected(self):
+        seed_rev = self.sb.current()["revision"]
+        rev1 = self.sb.save(self.edited_doc("변조"), seed_rev)["revision"]
+        # parent가 현재 revision과 다른 대상을 스택에 넣으면 redo 거부
+        self.sb.redo_path.write_text(json.dumps([seed_rev]))
+        self.assertFalse(self.sb.current()["can_redo"])
+        self.assert_conflict_unchanged(lambda: self.sb.redo(rev1), rev1)
+        # 없는 revision을 가리키는 스택도 거부
+        self.sb.redo_path.write_text(json.dumps(["rev-ui-9999"]))
+        self.assert_conflict_unchanged(lambda: self.sb.redo(rev1), rev1)
+        # 형식이 깨진 스택은 빈 스택으로 취급하지 않는다(500)
+        self.sb.redo_path.write_text("{broken")
+        with self.assertRaises(SandboxError) as ctx:
+            self.sb.redo(rev1)
+        self.assertEqual(ctx.exception.status, 500)
+        with self.assertRaises(SandboxError) as ctx:
+            self.sb.save(self.edited_doc("저장"), rev1)
+        self.assertEqual(ctx.exception.status, 500)
+        self.sb.redo_path.unlink()
+        self.assertEqual(self.sb.current()["revision"], rev1)
 
     def test_publish_approved_save_rejected(self):
         cur = self.sb.current()
