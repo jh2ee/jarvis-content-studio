@@ -162,17 +162,20 @@ class AdapterGateTest(unittest.TestCase):
             external = tmp / "external.txt"
             external.write_text("ORIGINAL")
             out = tmp / "out"
-            out.mkdir()
-            os.symlink(external, out / "index.html")
             mpath = tmp / "manifest.json"
             mpath.write_text(json.dumps(BASE, ensure_ascii=False))
+            # 소유 마커가 있는 프로젝트 전용 폴더에서만 재빌드 교체가 허용된다
+            adapter.build(str(mpath), str(out), 1.0)
+            (out / "index.html").unlink()
+            os.symlink(external, out / "index.html")
             adapter.build(str(mpath), str(out), 1.0)
             self.assertEqual(external.read_text(), "ORIGINAL")
             self.assertFalse((out / "index.html").is_symlink())
             self.assertIn("<!DOCTYPE html>", (out / "index.html").read_text())
 
     def test_11_reserved_output_origin_rejected(self):
-        for reserved in ("index.html", "adapter-summary.json", "vendor/gsap.min.js", "vendor/other.js"):
+        for reserved in ("index.html", "adapter-summary.json", "vendor/gsap.min.js", "vendor/other.js",
+                         adapter.OWNERSHIP_MARKER):
             m = copy.deepcopy(BASE)
             m["assets"][0]["origin"] = reserved
             errors = adapter.adapter_gate(m, [])
@@ -213,16 +216,81 @@ class AdapterGateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
             external = tmp / "external.txt"; external.write_text("ORIGINAL")
-            out = tmp / "out"; out.mkdir()
-            (out / "stale.txt").write_text("stale")
-            os.symlink(external, out / "index.html")
+            out = tmp / "out"
             mpath = tmp / "manifest.json"
             mpath.write_text(json.dumps(BASE, ensure_ascii=False))
+            adapter.build(str(mpath), str(out), 1.0)
+            (out / "stale.txt").write_text("stale")
+            (out / "index.html").unlink()
+            os.symlink(external, out / "index.html")
             adapter.build(str(mpath), str(out), 1.0)
             self.assertFalse((out / "stale.txt").exists())
             self.assertEqual(external.read_text(), "ORIGINAL")
             self.assertIn("<!DOCTYPE html>", (out / "index.html").read_text())
             self.assertFalse(any(p.name.startswith(".hf-") for p in tmp.iterdir()))
+
+    def test_15_unmanaged_existing_out_dir_rejected_sentinel_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            out = tmp / "out"; out.mkdir()
+            sentinel = out / "sentinel.txt"; sentinel.write_text("ORIGINAL")
+            mpath = tmp / "manifest.json"
+            mpath.write_text(json.dumps(BASE, ensure_ascii=False))
+            with self.assertRaises(SystemExit):
+                adapter.build(str(mpath), str(out), 1.0)
+            self.assertEqual(sentinel.read_text(), "ORIGINAL")
+            self.assertFalse((out / "index.html").exists())
+
+    def test_16_wrong_or_invalid_ownership_marker_rejected(self):
+        for marker_text in (
+                json.dumps({"tool": "hyperframes_adapter", "marker_version": 1,
+                            "project_id": "other-project"}),
+                "not-json"):
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp = pathlib.Path(tmp)
+                out = tmp / "out"; out.mkdir()
+                (out / adapter.OWNERSHIP_MARKER).write_text(marker_text)
+                sentinel = out / "sentinel.txt"; sentinel.write_text("ORIGINAL")
+                mpath = tmp / "manifest.json"
+                mpath.write_text(json.dumps(BASE, ensure_ascii=False))
+                with self.assertRaises(SystemExit):
+                    adapter.build(str(mpath), str(out), 1.0)
+                self.assertEqual(sentinel.read_text(), "ORIGINAL")
+
+    def test_17_other_project_into_owned_out_dir_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            out = tmp / "out"
+            mpath = tmp / "manifest.json"
+            mpath.write_text(json.dumps(BASE, ensure_ascii=False))
+            adapter.build(str(mpath), str(out), 1.0)
+            before = (out / "index.html").read_text()
+            other = copy.deepcopy(BASE)
+            other["project"]["id"] = "other-project"
+            mpath.write_text(json.dumps(other, ensure_ascii=False))
+            with self.assertRaises(SystemExit):
+                adapter.build(str(mpath), str(out), 1.0)
+            self.assertEqual((out / "index.html").read_text(), before)
+
+    def test_18_source_subpath_and_manifest_containing_out_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            mpath = tmp / "manifest.json"
+            mpath.write_text(json.dumps(BASE, ensure_ascii=False))
+            source_sub = HERE / "out-should-not-be-created"
+            self.assertFalse(source_sub.exists())
+            with self.assertRaises(SystemExit):
+                adapter.build(str(mpath), str(source_sub), 1.0)
+            self.assertFalse(source_sub.exists())
+            # 소유 폴더라도 manifest가 그 안에 있으면 교체로 manifest가 사라지므로 거부
+            out = tmp / "out"
+            adapter.build(str(mpath), str(out), 1.0)
+            inner_manifest = out / "manifest.json"
+            inner_manifest.write_text(json.dumps(BASE, ensure_ascii=False))
+            with self.assertRaises(SystemExit):
+                adapter.build(str(inner_manifest), str(out), 1.0)
+            self.assertTrue(inner_manifest.is_file())
+            self.assertTrue((out / "index.html").is_file())
 
 
 if __name__ == "__main__":
