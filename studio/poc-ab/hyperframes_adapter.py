@@ -23,6 +23,7 @@ import hashlib
 import html
 import json
 import math
+import os
 import pathlib
 import re
 import shutil
@@ -52,6 +53,10 @@ KEYFRAME_PROPS = {"opacity": "opacity", "scale": "scale", "x": "x", "y": "y",
                   "rotation_deg": "rotation"}
 # manifest interpolation -> GSAP ease (hold는 tween이 아니라 set으로 처리)
 INTERPOLATION_EASE = {"linear": "none", "ease_in_out": "power2.inOut"}
+# 어댑터가 직접 생성하는 출력 경로. 자산 origin이 여기와 겹치면 생성 파일이
+# 자산을 덮어써 해시 검증이 무의미해지므로 거부한다.
+RESERVED_OUTPUT_PATHS = {"index.html", "adapter-summary.json", "vendor/gsap.min.js"}
+RESERVED_OUTPUT_DIRS = {"vendor"}
 
 
 def poc_gate(m):
@@ -111,10 +116,20 @@ def adapter_gate(m, skipped):
     check_id(m.get("project", {}).get("id"), "project")
     check_id(m.get("revision", {}).get("id"), "revision")
     assets = {a["id"]: a for a in m.get("assets", [])}
+    seen_origins = {}
     for a in m.get("assets", []):
         check_id(a.get("id"), "asset")
-        if not _safe_relative_origin(a.get("origin")):
-            errors.append(f"asset {a.get('id')} origin이 안전한 상대 경로가 아님: {a.get('origin')!r}")
+        origin = a.get("origin")
+        if not _safe_relative_origin(origin):
+            errors.append(f"asset {a.get('id')} origin이 안전한 상대 경로가 아님: {origin!r}")
+            continue
+        normalized = pathlib.PurePosixPath(origin).as_posix()
+        if normalized in RESERVED_OUTPUT_PATHS or normalized.split("/")[0] in RESERVED_OUTPUT_DIRS:
+            errors.append(f"asset {a.get('id')} origin이 생성 파일 예약 경로와 충돌: {origin!r}")
+        if normalized in seen_origins:
+            errors.append(f"asset origin 중복: {origin!r} ({seen_origins[normalized]} vs {a.get('id')})")
+        else:
+            seen_origins[normalized] = a.get("id")
 
     for scene in m.get("scenes", []):
         check_id(scene.get("id"), "scene")
@@ -194,29 +209,62 @@ def adapter_gate(m, skipped):
 
 
 
-def _install_staging(stage, out):
-    """staging 산출물을 out에 설치한다. 심볼릭 링크를 따라가지 않는다.
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
-    out 자체나 중간 디렉터리, 목적 파일이 심볼릭 링크면 링크를 제거하고
-    실제 디렉터리/파일로 교체하므로 외부 파일이 덮어써지지 않는다.
+
+def _copy_asset_verified(src, dst, expected_sha256, label):
+    """자산을 staging에 복사한 뒤 staged 파일 해시를 manifest 값과 재검증한다."""
+    shutil.copyfile(src, dst)
+    if expected_sha256:
+        actual = _sha256_file(dst)
+        if actual != expected_sha256:
+            raise SystemExit(
+                f"staged 자산 해시 불일치, 설치하지 않고 중단(fail-closed): {label} "
+                f"expected {expected_sha256}, got {actual}")
+
+
+def _assert_no_symlink_components(path):
+    """출력 경로의 기존 구성 요소 중 심볼릭 링크가 있으면 거부한다.
+
+    상위 디렉터리가 링크면 staging 설치가 의도한 트리 밖(외부 sentinel 등)을
+    덮어쓸 수 있으므로, 링크를 따라가거나 제거하지 않고 중단한다.
     """
-    if out.is_symlink():
-        out.unlink()
-    out.mkdir(parents=True, exist_ok=True)
-    for src in sorted(stage.rglob("*")):
-        if src.is_dir():
-            continue
-        rel = src.relative_to(stage)
-        dst = out / rel
-        cur = out
-        for part in rel.parts[:-1]:
-            cur = cur / part
-            if cur.is_symlink():
-                cur.unlink()
-            cur.mkdir(exist_ok=True)
-        if dst.is_symlink() or dst.exists():
-            dst.unlink()
-        shutil.copyfile(src, dst)
+    cur = pathlib.Path(path.anchor)
+    for part in path.parts[1:]:
+        cur = cur / part
+        if cur.is_symlink():
+            raise SystemExit(
+                f"out_dir 경로에 심볼릭 링크 구성 요소가 있음, 렌더 중단(fail-closed): {cur}")
+
+
+def _install_staging(stage, out):
+    """staging을 out으로 원자적으로 교체한다 (같은 파일시스템 내 rename).
+
+    기존 out은 백업 이름으로 옮긴 뒤 staging을 제자리로 rename하고,
+    성공하면 백업을 지운다. 실패하면 백업을 되돌린다. 링크를 따라가지
+    않으므로 기존 out 안의 링크가 가리키는 외부 파일은 건드리지 않는다.
+    """
+    _assert_no_symlink_components(out)
+    backup = None
+    if out.exists() or out.is_symlink():
+        backup = out.parent / f".hf-backup-{os.getpid()}-{next(tempfile._get_candidate_names())}"
+        os.rename(out, backup)
+    try:
+        os.rename(stage, out)
+    except BaseException:
+        if backup is not None and not out.exists():
+            os.rename(backup, out)
+        raise
+    if backup is not None:
+        if backup.is_dir() and not backup.is_symlink():
+            shutil.rmtree(backup)
+        else:
+            backup.unlink()
 
 
 def sec(ms):
@@ -362,9 +410,11 @@ window.__timelines["main"] = tl;
     # 않는 설치 단계로만 out에 반영한다 (기존 index.html 링크로 외부 파일
     # 덮어쓰기 방지).
     out_abs = out if out.is_absolute() else pathlib.Path.cwd() / out
+    _assert_no_symlink_components(out_abs)
     out_abs.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=out_abs.parent, prefix=".hf-stage-") as td:
-        stage = pathlib.Path(td)
+    _assert_no_symlink_components(out_abs)
+    stage = pathlib.Path(tempfile.mkdtemp(dir=out_abs.parent, prefix=".hf-stage-"))
+    try:
         for a in m["assets"]:
             src = HERE / a["origin"]
             if not src.resolve().is_relative_to(HERE):
@@ -373,7 +423,7 @@ window.__timelines["main"] = tl;
             dst.parent.mkdir(parents=True, exist_ok=True)
             # 심볼릭 링크는 HyperFrames 렌더가 "프로젝트 폴더 밖"으로 판정해
             # 미디어를 누락시킨다(2026-12-31 실렌더 확인). 실제 파일로 복사한다.
-            shutil.copyfile(src, dst)
+            _copy_asset_verified(src, dst, a.get("sha256"), a["origin"])
         (stage / "index.html").write_text(doc)
         (stage / "vendor").mkdir(parents=True, exist_ok=True)
         shutil.copyfile(GSAP_VENDOR, stage / "vendor" / "gsap.min.js")
@@ -388,6 +438,9 @@ window.__timelines["main"] = tl;
                    "approvals": m["approvals"]}
         summary_path_stage.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
         _install_staging(stage, out_abs)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return summary
 
