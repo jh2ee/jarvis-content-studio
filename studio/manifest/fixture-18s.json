@@ -1,0 +1,344 @@
+{
+  "approvals": {
+    "ai_label": "pending",
+    "asset_rights": "pending",
+    "publish": "pending"
+  },
+  "assets": [
+    {
+      "duration_ms": 18000,
+      "id": "top-screen",
+      "kind": "video",
+      "origin": "fixture://top-screen",
+      "provenance": "fixture",
+      "rights_status": "unverified",
+      "sha256": "a061b91bc798e87f1d0aab93f23d1c0a15e1e5fe06b292d6077787fc3dab1d9d"
+    },
+    {
+      "duration_ms": 18000,
+      "id": "c3-presenter",
+      "kind": "i2v",
+      "origin": "fixture://c3-presenter",
+      "provenance": "fixture",
+      "rights_status": "unverified",
+      "sha256": "3029eeb5feb6bec7ff5d460c6208b4cfb9a8dd62b716a0dd1a157f1d4bf155f8"
+    },
+    {
+      "duration_ms": 18000,
+      "id": "c4-voice",
+      "kind": "audio",
+      "origin": "fixture://c4-voice",
+      "provenance": "fixture",
+      "rights_status": "unverified",
+      "sha256": "5067f3870b4a5ddb19b58231bb10e8982a3c9341cd93977ef739720f0f89246d"
+    },
+    {
+      "duration_ms": 18000,
+      "id": "c3-lipsync-output",
+      "kind": "video",
+      "origin": "fixture://c3-lipsync-output",
+      "provenance": "fixture",
+      "rights_status": "unverified",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "audio": {
+    "music_asset_id": null,
+    "music_duck_db": 20,
+    "target_lufs": -14,
+    "tracks": [
+      {
+        "asset_id": "c4-voice",
+        "gain_db": 0,
+        "id": "voice-main",
+        "role": "voice",
+        "source_end_ms": 18000,
+        "source_start_ms": 0,
+        "timeline_end_ms": 18000,
+        "timeline_start_ms": 0
+      }
+    ],
+    "true_peak_dbtp_max": -1.0,
+    "tts": {
+      "provider": "fixture",
+      "script": "fixture 대사",
+      "voice": "C4"
+    },
+    "voice_asset_id": "c4-voice"
+  },
+  "canvas": {
+    "fps": {
+      "denominator": 1,
+      "numerator": 30
+    },
+    "height": 1920,
+    "width": 1080
+  },
+  "captions": [
+    {
+      "end_ms": 6000,
+      "id": "c1",
+      "start_ms": 0,
+      "style": "S3-karaoke",
+      "text": "첫 장면 자막",
+      "words": [
+        {
+          "end_ms": 2000,
+          "start_ms": 0,
+          "text": "첫"
+        },
+        {
+          "end_ms": 4000,
+          "start_ms": 2000,
+          "text": "장면"
+        },
+        {
+          "end_ms": 6000,
+          "start_ms": 4000,
+          "text": "자막"
+        }
+      ]
+    },
+    {
+      "end_ms": 12000,
+      "id": "c2",
+      "start_ms": 6000,
+      "style": "S3-karaoke",
+      "text": "두 번째 장면 자막",
+      "words": [
+        {
+          "end_ms": 7500,
+          "start_ms": 6000,
+          "text": "두"
+        },
+        {
+          "end_ms": 9000,
+          "start_ms": 7500,
+          "text": "번째"
+        },
+        {
+          "end_ms": 10500,
+          "start_ms": 9000,
+          "text": "장면"
+        },
+        {
+          "end_ms": 12000,
+          "start_ms": 10500,
+          "text": "자막"
+        }
+      ]
+    },
+    {
+      "end_ms": 18000,
+      "id": "c3",
+      "start_ms": 12000,
+      "style": "S3-karaoke",
+      "text": "세 번째 장면 자막",
+      "words": [
+        {
+          "end_ms": 13500,
+          "start_ms": 12000,
+          "text": "세"
+        },
+        {
+          "end_ms": 15000,
+          "start_ms": 13500,
+          "text": "번째"
+        },
+        {
+          "end_ms": 16500,
+          "start_ms": 15000,
+          "text": "장면"
+        },
+        {
+          "end_ms": 18000,
+          "start_ms": 16500,
+          "text": "자막"
+        }
+      ]
+    }
+  ],
+  "creator": {
+    "character_id": "C3",
+    "lip_sync_output_asset_id": "c3-lipsync-output",
+    "presenter_asset_id": "c3-presenter",
+    "voice_asset_id": "c4-voice",
+    "voice_id": "C4"
+  },
+  "project": {
+    "account": "@example",
+    "format": "two_split_creator",
+    "id": "fixture-18s",
+    "title": "A/B PoC 동일 입력 fixture (18초)"
+  },
+  "qa_evidence": {
+    "commands": [],
+    "cost_usd": null,
+    "failure_log_path": null,
+    "measurements": [],
+    "report_path": null,
+    "tool_versions": {}
+  },
+  "qc": {
+    "ffmpeg_checks": [
+      "loudness",
+      "silence",
+      "resolution",
+      "codec"
+    ],
+    "lip_sync": {
+      "manual_review_max_ms": 120,
+      "pass_max_ms": 80
+    }
+  },
+  "revision": {
+    "author": "muse",
+    "created_at": "2026-12-31T11:45:00+09:00",
+    "id": "rev-0002",
+    "parent_id": "rev-0001"
+  },
+  "scenes": [
+    {
+      "id": "s1",
+      "timeline_end_ms": 6000,
+      "timeline_start_ms": 0,
+      "tracks": [
+        {
+          "asset_id": "top-screen",
+          "fit": "cover",
+          "id": "s1-top",
+          "keyframes": [],
+          "placement": {
+            "height": 960,
+            "width": 1080,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "role": "top",
+          "source_end_ms": 6000,
+          "source_start_ms": 0,
+          "transition_in": {
+            "duration_ms": 0,
+            "type": "cut"
+          }
+        },
+        {
+          "asset_id": "c3-presenter",
+          "fit": "cover",
+          "id": "s1-bottom",
+          "keyframes": [],
+          "placement": {
+            "height": 960,
+            "width": 1080,
+            "x": 0,
+            "y": 960,
+            "z": 1
+          },
+          "role": "bottom_creator",
+          "source_end_ms": 6000,
+          "source_start_ms": 0,
+          "transition_in": {
+            "duration_ms": 0,
+            "type": "cut"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s2",
+      "timeline_end_ms": 12000,
+      "timeline_start_ms": 6000,
+      "tracks": [
+        {
+          "asset_id": "top-screen",
+          "fit": "cover",
+          "id": "s2-top",
+          "keyframes": [],
+          "placement": {
+            "height": 960,
+            "width": 1080,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "role": "top",
+          "source_end_ms": 12000,
+          "source_start_ms": 6000,
+          "transition_in": {
+            "duration_ms": 0,
+            "type": "cut"
+          }
+        },
+        {
+          "asset_id": "c3-presenter",
+          "fit": "cover",
+          "id": "s2-bottom",
+          "keyframes": [],
+          "placement": {
+            "height": 960,
+            "width": 1080,
+            "x": 0,
+            "y": 960,
+            "z": 1
+          },
+          "role": "bottom_creator",
+          "source_end_ms": 12000,
+          "source_start_ms": 6000,
+          "transition_in": {
+            "duration_ms": 0,
+            "type": "cut"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s3",
+      "timeline_end_ms": 18000,
+      "timeline_start_ms": 12000,
+      "tracks": [
+        {
+          "asset_id": "top-screen",
+          "fit": "cover",
+          "id": "s3-top",
+          "keyframes": [],
+          "placement": {
+            "height": 960,
+            "width": 1080,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "role": "top",
+          "source_end_ms": 18000,
+          "source_start_ms": 12000,
+          "transition_in": {
+            "duration_ms": 0,
+            "type": "cut"
+          }
+        },
+        {
+          "asset_id": "c3-presenter",
+          "fit": "cover",
+          "id": "s3-bottom",
+          "keyframes": [],
+          "placement": {
+            "height": 960,
+            "width": 1080,
+            "x": 0,
+            "y": 960,
+            "z": 1
+          },
+          "role": "bottom_creator",
+          "source_end_ms": 18000,
+          "source_start_ms": 12000,
+          "transition_in": {
+            "duration_ms": 0,
+            "type": "cut"
+          }
+        }
+      ]
+    }
+  ],
+  "schema_version": "0.1.0"
+}
