@@ -43,12 +43,20 @@ class AdapterGateTest(unittest.TestCase):
     def test_current_dummy_input_still_builds(self):
         out, summary = self.build(copy.deepcopy(BASE), audio_volume=2.525)
         self.assertEqual(summary["clips"], 18)
-        self.assertEqual(len(summary["tweens"]), 3)
+        self.assertEqual(len(summary["tweens"]), 4)
         self.assertEqual(summary["audio_tracks"],
                          [{"id": "voice-main", "gain_db": 0, "volume": 2.525}])
-        self.assertEqual(summary["transitions"][0]["mode"],
-                         "fade-in (overlap crossfade 미구현)")
+        self.assertTrue(summary["transitions"][0]["mode"]
+                        .startswith("overlap crossfade"))
+        self.assertEqual(summary["transitions"][0]["outgoing_track"], "s1-top")
         self.assertTrue((out / "vendor" / "gsap.min.js").is_file())
+        html_text = (out / "index.html").read_text()
+        # 이전 트랙이 300ms 연장돼 겹치고, 자막은 safe-zone 위(top:1440px)에 있다
+        self.assertIn('id="s1-top"', html_text)
+        self.assertIn('data-duration="6.3"', html_text)
+        self.assertIn("top:1440px", html_text)
+        self.assertNotIn("top:1660px", html_text)
+        self.assertEqual(summary["caption_layout"]["bottom_reserve_px"], 394)
 
     def test_1_id_with_quote_rejected(self):
         m = copy.deepcopy(BASE)
@@ -291,6 +299,22 @@ class AdapterGateTest(unittest.TestCase):
                 adapter.build(str(inner_manifest), str(out), 1.0)
             self.assertTrue(inner_manifest.is_file())
             self.assertTrue((out / "index.html").is_file())
+
+
+    def test_19_dissolve_without_overlap_partner_rejected(self):
+        # 첫 장면 dissolve: 이전 장면이 없어 겹침 크로스페이드 불가
+        m = copy.deepcopy(BASE)
+        m["scenes"][0]["tracks"][0]["transition_in"] = {
+            "type": "dissolve", "duration_ms": 300}
+        self.build_rejected(m)
+        # 이전 트랙 opacity keyframe과 충돌하면 fade-in으로 바꾸지 않고 거부
+        m = copy.deepcopy(BASE)
+        m["scenes"][0]["tracks"][0]["keyframes"] = [
+            {"at_ms": 0, "interpolation": "linear",
+             "property": "opacity", "value": 1.0},
+            {"at_ms": 6000, "interpolation": "linear",
+             "property": "opacity", "value": 0.5}]
+        self.build_rejected(m)
 
 
 if __name__ == "__main__":
