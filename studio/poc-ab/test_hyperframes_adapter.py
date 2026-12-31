@@ -368,6 +368,96 @@ class IntegratedExportTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 adapter.export_normalized(str(raw), str(link))
 
+    def _make_raw(self, tmp, ffmpeg):
+        import subprocess
+        raw = tmp / "raw.mp4"
+        subprocess.run(
+            [ffmpeg, "-hide_banner", "-nostdin", "-y",
+             "-f", "lavfi", "-i", "color=c=black:s=320x568:r=30:d=3",
+             "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:d=3",
+             "-af", "volume=0.9", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+             "-c:a", "aac", "-shortest", str(raw)],
+            check=True, capture_output=True, text=True)
+        return raw
+
+    def test_22_unrelated_existing_export_pair_sentinels_kept(self):
+        import shutil
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("ffmpeg 없음")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            raw = self._make_raw(tmp, ffmpeg)
+            # 무관한 기존 쌍: 둘 다 sentinel이면 어느 쪽도 덮어쓰지 않는다
+            final = tmp / "final.mp4"
+            sidecar = tmp / "final.mp4.loudness.json"
+            final.write_text("SENTINEL-MP4")
+            sidecar.write_text("SENTINEL-JSON")
+            with self.assertRaises(SystemExit):
+                adapter.export_normalized(str(raw), str(final))
+            self.assertEqual(final.read_text(), "SENTINEL-MP4")
+            self.assertEqual(sidecar.read_text(), "SENTINEL-JSON")
+            # 하나만 있는 불완전한 쌍도 덮어쓰지 않는다
+            sidecar.unlink()
+            with self.assertRaises(SystemExit):
+                adapter.export_normalized(str(raw), str(final))
+            self.assertEqual(final.read_text(), "SENTINEL-MP4")
+            final.unlink()
+            sidecar.write_text("SENTINEL-JSON")
+            with self.assertRaises(SystemExit):
+                adapter.export_normalized(str(raw), str(final))
+            self.assertEqual(sidecar.read_text(), "SENTINEL-JSON")
+            self.assertFalse(final.exists())
+
+    def test_23_owned_pair_reexport_and_sidecar_failure_rolls_back(self):
+        import hashlib
+        import shutil
+        from unittest import mock
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("ffmpeg 없음")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            raw = self._make_raw(tmp, ffmpeg)
+            raw_sha = hashlib.sha256(raw.read_bytes()).hexdigest()
+            final = tmp / "final.mp4"
+            sidecar = tmp / "final.mp4.loudness.json"
+            summary = adapter.export_normalized(
+                str(raw), str(final), manifest_revision="rev-test-1",
+                expected_raw_sha256=raw_sha)
+            self.assertEqual(summary["manifest_revision"], "rev-test-1")
+            self.assertEqual(summary["raw_sha256"], raw_sha)
+            prev_final = final.read_bytes()
+            prev_sidecar = sidecar.read_text()
+            # 소유권이 확인되는 자기 쌍은 재export로 교체할 수 있다
+            summary2 = adapter.export_normalized(
+                str(raw), str(final), manifest_revision="rev-test-2")
+            self.assertEqual(summary2["manifest_revision"], "rev-test-2")
+            prev_final = final.read_bytes()
+            prev_sidecar = sidecar.read_text()
+            # sidecar 설치만 실패하면 이전 export 쌍이 그대로 복원돼야 한다
+            real_replace = adapter.os.replace
+            def fail_sidecar(src, dst):
+                if str(dst) == str(sidecar):
+                    raise OSError("injected sidecar install failure")
+                return real_replace(src, dst)
+            with mock.patch.object(adapter.os, "replace",
+                                   side_effect=fail_sidecar):
+                with self.assertRaises(SystemExit):
+                    adapter.export_normalized(
+                        str(raw), str(final),
+                        manifest_revision="rev-test-3")
+            self.assertEqual(final.read_bytes(), prev_final)
+            self.assertEqual(sidecar.read_text(), prev_sidecar)
+            self.assertEqual(json.loads(prev_sidecar)["manifest_revision"],
+                             "rev-test-2")
+            # 기대 raw SHA가 다르면 설치 전에 중단한다
+            with self.assertRaises(SystemExit):
+                adapter.export_normalized(
+                    str(raw), str(final), expected_raw_sha256="0" * 64)
+            self.assertEqual(final.read_bytes(), prev_final)
+            self.assertEqual(sidecar.read_text(), prev_sidecar)
+
 
 if __name__ == "__main__":
     unittest.main()
