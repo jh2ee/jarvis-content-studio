@@ -60,7 +60,7 @@ button:disabled,select:disabled{opacity:.45;cursor:not-allowed}
 .sandbox-badge{font-size:11px;color:#2a1a00;background:var(--warn);border-radius:20px;padding:3px 10px;font-weight:900}
 #manifestView{flex:1;display:flex;flex-direction:column;min-height:0}
 .sandbox-banner{background:#3a2a00;color:#ffd97a;border-bottom:1px solid var(--warn);padding:8px 14px;font-size:13px;font-weight:700}
-#manifestFrame{flex:1;width:100%;border:0;background:var(--bg)}
+#manifestFrame{flex:1;width:100%;border:0;background:#f7f7f5;color:#16161a}
 @media(max-width:1050px){main{grid-template-columns:56px minmax(200px,270px) minmax(0,1fr);overflow:auto}.rail{grid-row:1/3}.panel{max-height:60vh}.props{grid-column:2/-1;max-height:35vh;overflow:auto}}
 @media(max-width:660px){main{grid-template-columns:48px minmax(0,1fr);overflow:auto}.rail{grid-row:1/3}.stage{grid-column:2}.panel{max-height:45vh}.rail button{width:44px}}
 </style></head><body>
@@ -102,7 +102,7 @@ const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"]/g,c=>(
 let currentRevision=null;
 const api=(u,o)=>fetch(u,o).then(r=>r.json());
 let kind='card',proj=null,doc=null,idx=0,tab='agent',safe=false,cardSets=[],reelNames=[],history=[],future=[],selLayer=null,draftPreview=true,playing=null,agentNotes=[],dirty=false;
-let manifestMode=false,manifestLoaded=false,legacyModeLabel='';
+let manifestMode=false,manifestLoaded=false,legacyModeLabel='',legacyControlState=null;
 const LEGACY_CONTROLS=['project','agentBtn','save','saveAs','validate','export','render-link'];
 function snap(){history.push(JSON.stringify(doc));if(history.length>80)history.shift();future=[];setDirty(true);}
 let autosaveTimer=null;
@@ -118,7 +118,10 @@ function pauseManifestPlayback(){
   const frame=$('#manifestFrame');
   try{
     const w=frame&&frame.contentWindow;
-    if(w&&typeof w.pausePlayer==='function')w.pausePlayer();
+    // 재생 확인 요청이 진행 중이어도 모드 종료 뒤 뒤늦게 재생되지 않게
+    // iframe 쪽 재생 세대(generation)를 먼저 무효화한다.
+    if(w&&typeof w.suspendManifestPlayback==='function')w.suspendManifestPlayback();
+    else if(w&&typeof w.pausePlayer==='function')w.pausePlayer();
     const d=w&&w.document;
     if(d)d.querySelectorAll('video,audio').forEach(m=>m.pause());
     const nested=d&&d.getElementById('frame');
@@ -133,8 +136,18 @@ function setManifestMode(on){
   manifestMode=on;
   // Manifest 모드에서는 기존 프로젝트 컨트롤을 숨기고 비활성화해
   // 보이는 Manifest와 다른 프로젝트에 변경/렌더가 닿지 않게 한다.
+  // 진입 전 원래 hidden/disabled를 저장해 복귀 시 그대로 복원한다
+  // (원래 숨겨진 render-link나 disabled 저장 버튼을 강제로 켜지 않음).
+  if(on){legacyControlState={};
+    LEGACY_CONTROLS.forEach(id=>{const el=document.getElementById(id);
+      if(el)legacyControlState[id]={hidden:el.hidden,disabled:!!el.disabled};});}
   LEGACY_CONTROLS.forEach(id=>{const el=document.getElementById(id);
-    if(el){el.hidden=on;el.disabled=on;}});
+    if(!el)return;
+    if(on){el.hidden=true;el.disabled=true;}
+    else{const saved=legacyControlState&&legacyControlState[id];
+      el.hidden=saved?saved.hidden:false;
+      el.disabled=saved?saved.disabled:false;}});
+  if(!on)legacyControlState=null;
   document.querySelector('main').hidden=on;
   $('#foot').hidden=on;
   $('#manifestView').hidden=!on;
