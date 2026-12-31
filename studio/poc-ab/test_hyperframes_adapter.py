@@ -134,6 +134,43 @@ class AdapterGateTest(unittest.TestCase):
         m["assets"][0]["origin"] = "../outside.mp4"
         self.build_rejected(m)
 
+    def test_7_newline_id_rejected_fullmatch(self):
+        m = copy.deepcopy(BASE)
+        m["scenes"][0]["tracks"][0]["id"] = "s1-top\n"
+        self.build_rejected(m)
+
+    def test_8_generated_caption_id_collision_rejected(self):
+        m = copy.deepcopy(BASE)
+        cap_id = m["captions"][0]["id"]
+        m["scenes"][0]["tracks"][0]["id"] = f"cap-{cap_id}-w0"
+        self.build_rejected(m)
+
+    def test_9_hold_applies_first_value(self):
+        m = copy.deepcopy(BASE)
+        kfs = m["scenes"][1]["tracks"][0]["keyframes"]
+        kfs[0].update({"property": "opacity", "value": 0.4, "interpolation": "hold"})
+        kfs[1].update({"property": "opacity", "value": 0.9, "interpolation": "hold"})
+        out, summary = self.build(m)
+        sets = [t for t in summary["tweens"] if "tl.set" in t and "opacity" in t]
+        self.assertTrue(any("opacity:0.4" in t for t in sets), sets)
+        self.assertTrue(any("opacity:0.9" in t for t in sets), sets)
+
+    def test_10_symlink_index_html_not_followed(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            external = tmp / "external.txt"
+            external.write_text("ORIGINAL")
+            out = tmp / "out"
+            out.mkdir()
+            os.symlink(external, out / "index.html")
+            mpath = tmp / "manifest.json"
+            mpath.write_text(json.dumps(BASE, ensure_ascii=False))
+            adapter.build(str(mpath), str(out), 1.0)
+            self.assertEqual(external.read_text(), "ORIGINAL")
+            self.assertFalse((out / "index.html").is_symlink())
+            self.assertIn("<!DOCTYPE html>", (out / "index.html").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
