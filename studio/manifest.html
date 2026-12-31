@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<title>Manifest 샌드박스 에디터</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:24px;max-width:1100px}
+button{padding:8px 14px;margin-right:8px;cursor:pointer}
+textarea{width:100%;height:52px;margin:4px 0 14px}
+#meta,#log{background:#111;color:#eee;padding:12px;white-space:pre-wrap;word-break:break-all}
+iframe{width:360px;height:640px;border:1px solid #999;background:#000}
+.row{display:flex;gap:24px;align-items:flex-start}.col{flex:1}
+</style></head><body>
+<h1>Manifest 샌드박스 에디터</h1>
+<p>편집(자막) → manifest 저장(새 revision) → preview → undo/재열기 →
+동일 revision export. 실제 자산·비용·게시·머지 없음.
+export는 HyperFrames composition이며 최종 MP4·게시 gate는 미검증입니다.</p>
+<div>
+<button onclick="load()">재열기</button>
+<button onclick="save()">저장</button>
+<button onclick="preview()">Preview</button>
+<button onclick="undo()">Undo</button>
+<button onclick="exportRev()">동일 revision Export</button>
+</div>
+<pre id="meta">로딩 중…</pre>
+<div class="row"><div class="col" id="captions"></div>
+<div><h3>Preview</h3><iframe id="frame" title="preview"></iframe></div></div>
+<h3>결과</h3><pre id="log"></pre>
+<script>
+let doc=null, revision=null;
+const $=id=>document.getElementById(id);
+function show(x){$('log').textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
+async function api(path,opt){const r=await fetch(path,opt);const j=await r.json();
+  if(!r.ok)throw new Error(j.error||r.status);return j}
+function render(){
+  $('meta').textContent='revision: '+revision+'\nproject: '+doc.project.id+
+    '\n제목: '+doc.project.title;
+  const box=$('captions');box.replaceChildren();
+  const h=document.createElement('h3');h.textContent='자막 편집';box.append(h);
+  doc.captions.forEach((c,i)=>{
+    const label=document.createElement('label');
+    label.textContent=c.id+' ('+c.start_ms+'–'+c.end_ms+'ms)';
+    const ta=document.createElement('textarea');
+    ta.dataset.i=i;ta.value=c.text;
+    box.append(label,ta);});
+}
+async function load(){try{const j=await api('/api/manifest/sandbox');
+  doc=j.manifest;revision=j.revision;render();
+  show({revision:j.revision,manifest_sha256:j.manifest_sha256,history:j.history});
+}catch(e){show('오류: '+e.message)}}
+async function save(){try{
+  document.querySelectorAll('textarea').forEach(t=>{
+    const cap=doc.captions[+t.dataset.i];
+    const words=t.value.trim().split(/\s+/).filter(Boolean);
+    if(words.length===cap.words.length){
+      words.forEach((w,i)=>cap.words[i].text=w);
+    }else{ // 단어 수가 바뀌면 구간을 균등 재배분
+      const span=(cap.end_ms-cap.start_ms)/Math.max(words.length,1);
+      cap.words=words.map((w,i)=>({text:w,
+        start_ms:Math.round(cap.start_ms+span*i),
+        end_ms:Math.round(cap.start_ms+span*(i+1))}));
+    }
+    cap.text=words.join(' ');});
+  const j=await api('/api/manifest/sandbox',{method:'PUT',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({manifest:doc,base_revision:revision})});
+  revision=j.revision;render();show(j);
+}catch(e){show('오류: '+e.message)}}
+async function preview(){try{
+  const j=await api('/api/manifest/sandbox/preview',{method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({revision})});
+  $('frame').src=j.preview_url;
+  show(j);
+}catch(e){show('오류: '+e.message)}}
+async function undo(){try{
+  const j=await api('/api/manifest/sandbox/undo',{method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({base_revision:revision})});
+  show(j);await load();
+}catch(e){show('오류: '+e.message)}}
+async function exportRev(){try{
+  const j=await api('/api/manifest/sandbox/export',{method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({revision})});
+  show(j);
+}catch(e){show('오류: '+e.message)}}
+load();
+</script></body></html>
