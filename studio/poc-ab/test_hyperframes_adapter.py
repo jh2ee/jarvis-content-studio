@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""dot 독립 변형 6건 회귀 테스트 (2026-12-31 PR #16 검수).
+
+1. ID 따옴표 삽입  2. ease_in_out->linear 변환  3. fade 무시
+4. manifest gain -12dB 무시  5. fixture skip 후 없는 파일 링크
+6. GSAP 해시 불일치 복사 허용
+실행: python3 -m unittest test_hyperframes_adapter -v  (poc-ab 폴더에서)
+"""
+import copy
+import json
+import pathlib
+import tempfile
+import unittest
+
+import hyperframes_adapter as adapter
+
+HERE = pathlib.Path(__file__).resolve().parent
+BASE = json.loads((HERE / "out" / "manifest-rev-poc-0004.json").read_text())
+
+
+class AdapterGateTest(unittest.TestCase):
+    def build(self, manifest, audio_volume=1.0):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        mpath = pathlib.Path(tmp.name) / "manifest.json"
+        mpath.write_text(json.dumps(manifest, ensure_ascii=False))
+        out = pathlib.Path(tmp.name) / "out"
+        summary = adapter.build(str(mpath), str(out), audio_volume)
+        return out, summary
+
+    def build_rejected(self, manifest):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        mpath = pathlib.Path(tmp.name) / "manifest.json"
+        mpath.write_text(json.dumps(manifest, ensure_ascii=False))
+        out = pathlib.Path(tmp.name) / "out"
+        with self.assertRaises(SystemExit):
+            adapter.build(str(mpath), str(out), 1.0)
+        # 거부 시 부분 산출물(index.html/링크)을 남기지 않는다
+        self.assertFalse((out / "index.html").exists())
+        return out
+
+    def test_current_dummy_input_still_builds(self):
+        out, summary = self.build(copy.deepcopy(BASE), audio_volume=2.525)
+        self.assertEqual(summary["clips"], 18)
+        self.assertEqual(len(summary["tweens"]), 3)
+        self.assertEqual(summary["audio_tracks"],
+                         [{"id": "voice-main", "gain_db": 0, "volume": 2.525}])
+        self.assertEqual(summary["transitions"][0]["mode"],
+                         "fade-in (overlap crossfade 미구현)")
+        self.assertTrue((out / "vendor" / "gsap.min.js").is_file())
+
+    def test_1_id_with_quote_rejected(self):
+        m = copy.deepcopy(BASE)
+        m["scenes"][0]["tracks"][0]["id"] = 's1-top" onload="alert(1)'
+        self.build_rejected(m)
+        m = copy.deepcopy(BASE)
+        m["captions"][0]["id"] = 'c1"><script>alert(1)</script>'
+        self.build_rejected(m)
+
+    def test_2_ease_in_out_maps_to_power2_inout_not_linear(self):
+        m = copy.deepcopy(BASE)
+        # s2-top scale keyframe 두 번째의 interpolation을 ease_in_out으로
+        m["scenes"][1]["tracks"][0]["keyframes"][1]["interpolation"] = "ease_in_out"
+        out, summary = self.build(m)
+        scale_tween = [t for t in summary["tweens"] if "scale" in t][0]
+        self.assertIn('ease:"power2.inOut"', scale_tween)
+        self.assertNotIn('ease:"none"', scale_tween)
+
+    def test_3_fade_is_implemented_not_ignored(self):
+        m = copy.deepcopy(BASE)
+        m["scenes"][1]["tracks"][0]["transition_in"] = {"type": "fade", "duration_ms": 300}
+        out, summary = self.build(m)
+        html_text = (out / "index.html").read_text()
+        self.assertIn('id="fade-s2-top"', html_text)
+        self.assertIn("background:#000", html_text)
+        self.assertTrue(any("#fade-s2-top" in t for t in summary["tweens"]))
+        self.assertEqual(summary["transitions"][0]["mode"], "fade-from-black overlay")
+
+    def test_4_gain_db_applied_to_volume(self):
+        m = copy.deepcopy(BASE)
+        m["audio"]["tracks"][0]["gain_db"] = -12
+        out, summary = self.build(m, audio_volume=1.0)
+        # 10^(-12/20) = 0.251189...
+        self.assertAlmostEqual(summary["audio_tracks"][0]["volume"], 0.251189, places=6)
+        self.assertIn('data-volume="0.251189"', (out / "index.html").read_text())
+
+    def test_5_fixture_asset_rejected_no_dangling_link(self):
+        m = copy.deepcopy(BASE)
+        for a in m["assets"]:
+            if a["id"] == "top-screen":
+                a["provenance"] = "fixture"
+                a["origin"] = "fixture://top-screen"
+        out = self.build_rejected(m)
+        self.assertFalse((out / "assets" / "top-screen.mp4").exists())
+        self.assertFalse(any(p.is_symlink() for p in out.rglob("*")) if out.exists() else False)
+
+    def test_6_gsap_hash_mismatch_rejected_before_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = pathlib.Path(tmp) / "gsap.min.js"
+            fake.write_text("/*! GSAP 3.15.0 */ tampered")
+            original = adapter.GSAP_VENDOR
+            adapter.GSAP_VENDOR = fake
+            try:
+                with self.assertRaises(SystemExit):
+                    adapter.verify_gsap()
+                mpath = pathlib.Path(tmp) / "manifest.json"
+                mpath.write_text(json.dumps(BASE, ensure_ascii=False))
+                out = pathlib.Path(tmp) / "out"
+                with self.assertRaises(SystemExit):
+                    adapter.build(str(mpath), str(out), 1.0)
+                self.assertFalse((out / "index.html").exists())
+                self.assertFalse((out / "vendor" / "gsap.min.js").exists())
+            finally:
+                adapter.GSAP_VENDOR = original
+
+    def test_rebuild_into_same_out_dir(self):
+        # 같은 out에 다시 빌드해도 되고, 자산은 심볼릭 링크가 아닌 실제 파일이다
+        # (링크면 HyperFrames 렌더가 프로젝트 밖 미디어로 판정해 누락시킨다)
+        out, _ = self.build(copy.deepcopy(BASE))
+        self.assertFalse((out / "assets" / "top-screen.mp4").is_symlink())
+        mpath = out.parent / "manifest.json"
+        summary = adapter.build(str(mpath), str(out), 1.0)
+        self.assertEqual(summary["clips"], 18)
+
+    def test_unsupported_operations_rejected(self):
+        m = copy.deepcopy(BASE)
+        m["scenes"][1]["tracks"][0]["transition_in"] = {"type": "wipe", "duration_ms": 300}
+        self.build_rejected(m)
+        m = copy.deepcopy(BASE)
+        m["scenes"][1]["tracks"][0]["keyframes"][1]["interpolation"] = "bounce"
+        self.build_rejected(m)
+        m = copy.deepcopy(BASE)
+        m["assets"][0]["origin"] = "../outside.mp4"
+        self.build_rejected(m)
+
+
+if __name__ == "__main__":
+    unittest.main()
