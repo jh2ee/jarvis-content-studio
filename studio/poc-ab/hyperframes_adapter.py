@@ -23,9 +23,11 @@
   연속 장면이 아니거나, 짝 트랙이 없거나, 소스 구간을 연장할 수 없거나, 이전
   트랙에 opacity keyframe이 있으면 조용히 fade-in으로 바꾸지 않고 거부한다.
   fade는 검은 오버레이가 걷히는 fade-from-black으로 구현한다.
-- 자막(S3-karaoke)은 캔버스 높이의 75% 지점(1080x1920에서 top:1440px)에 둔다.
-  72px 폰트·line-height 1.2 기준 자막 블록 하단 아래로 394px가 남아 하단
-  UI safe-zone(최소 360px 확보 기준)과 겹치지 않는다.
+- 자막(S3-karaoke)은 하단 앵커로 둔다. 1줄 기준 상단은 캔버스 높이의 75%
+  지점(1080x1920에서 top 1440px, 하단 여백 394px)이지만, 긴 자막이 여러 줄로
+  감기면 위로 자라 하단 UI safe-zone(최소 360px 확보)을 침범하지 않는다
+  (2026-12-31 v9 실프레임: top 앵커에서 3줄 자막 하단 여백 233px로 침범 확인).
+  좌우 여백은 각 90px이다.
 통합 export: 렌더된 raw MP4를 주면 같은 명령 안에서 loudnorm 2-pass
 (측정 -> 보정 -> 재측정 검증)까지 수행한다. 최종 파일이 목표
 -14.0±0.5 LUFS / TP ≤ -1.0 dBTP를 벗어나면 최종 파일을 만들지 않고
@@ -487,12 +489,22 @@ def build(manifest_path, out_dir, audio_volume=1.0):
 
     caption_font_px = 72
     caption_line_height_px = round(caption_font_px * 1.2)
-    caption_top_px = round(canvas["height"] * 0.75)
+    caption_side_padding_px = 90
+    # 하단 앵커: 1줄 상단은 높이 75% 지점이되, 하단 여백이 safe-zone
+    # 최소치(360px) 아래로 내려가지 않게 강제한다. 여러 줄로 감기는
+    # 긴 자막은 위로 자라므로 줄 수와 무관하게 하단 여백이 유지된다.
+    caption_bottom_reserve_px = max(
+        360, canvas["height"] - round(canvas["height"] * 0.75)
+        - caption_line_height_px)
+    caption_top_px = (canvas["height"] - caption_bottom_reserve_px
+                      - caption_line_height_px)
     caption_layout = {
+        "anchor": "bottom",
         "top_px": caption_top_px,
         "font_size_px": caption_font_px,
         "line_height_px": caption_line_height_px,
-        "bottom_reserve_px": canvas["height"] - caption_top_px - caption_line_height_px,
+        "side_padding_px": caption_side_padding_px,
+        "bottom_reserve_px": caption_bottom_reserve_px,
         "safe_zone_bottom_reserve_min_px": 360,
     }
     for cap in m["captions"]:
@@ -501,8 +513,10 @@ def build(manifest_path, out_dir, audio_volume=1.0):
                 f'<div id="cap-{html.escape(cap["id"], quote=True)}-w{i}" class="clip caption-word" '
                 f'data-start="{sec(w["start_ms"])}" data-duration="{sec(w["end_ms"] - w["start_ms"])}" '
                 f'data-track-index="3" data-caption-id="{html.escape(cap["id"], quote=True)}" '
-                f'style="position:absolute;left:0;top:{caption_top_px}px;width:{canvas["width"]}px;'
-                f'box-sizing:border-box;padding:0 72px;overflow-wrap:anywhere;'
+                f'style="position:absolute;left:0;bottom:{caption_bottom_reserve_px}px;'
+                f'width:{canvas["width"]}px;'
+                f'box-sizing:border-box;padding:0 {caption_side_padding_px}px;'
+                f'overflow-wrap:anywhere;'
                 f'text-align:center;font-family:Inter,sans-serif;font-size:{caption_font_px}px;'
                 f'line-height:1.2;font-weight:900;'
                 f'color:#fff;text-shadow:0 4px 18px rgba(0,0,0,.85);z-index:10">'
@@ -564,7 +578,11 @@ window.__timelines["main"] = tl;
         (stage / "vendor").mkdir(parents=True, exist_ok=True)
         shutil.copyfile(GSAP_VENDOR, stage / "vendor" / "gsap.min.js")
         summary_path_stage = stage / "adapter-summary.json"
-        summary = {"manifest": str(manifest_path), "revision": m["revision"]["id"],
+        summary = {"manifest": str(manifest_path),
+                   "manifest_sha256": _sha256_file(pathlib.Path(manifest_path)),
+                   "index_html_sha256": hashlib.sha256(
+                       doc.encode("utf-8")).hexdigest(),
+                   "revision": m["revision"]["id"],
                    "project_dir": str(out), "duration_ms": duration_ms, "fps": fps,
                    "clips": len(clips), "tweens": tweens, "audio_volume": audio_volume,
                    "audio_tracks": audio_tracks, "transitions": transitions,
@@ -708,7 +726,8 @@ def _backup_file(src, prefix):
 
 
 def export_normalized(raw_path, final_path, ffmpeg="ffmpeg",
-                      manifest_revision=None, expected_raw_sha256=None):
+                      manifest_revision=None, expected_raw_sha256=None,
+                      manifest_sha256=None, index_html_sha256=None):
     """렌더된 raw MP4를 loudnorm 2-pass로 보정한 최종 MP4를 만든다.
 
     1차 측정값으로 2차 보정 필터를 구성하고(영상 스트림 복사, AAC 48kHz),
@@ -718,6 +737,8 @@ def export_normalized(raw_path, final_path, ffmpeg="ffmpeg",
     무관한 기존 파일(sentinel 등)은 어느 쪽도 덮어쓰지 않는다.
     sidecar 설치가 실패하면 이전 export 쌍을 그대로 복원한다.
     sidecar에는 raw SHA와 manifest revision 연결을 기록한다.
+    manifest_sha256/index_html_sha256을 주면 manifest -> composition ->
+    raw render -> final export 해시 연결이 sidecar 하나로 추적된다.
     """
     if manifest_revision is not None and not isinstance(manifest_revision, str):
         raise SystemExit(
@@ -729,6 +750,13 @@ def export_normalized(raw_path, final_path, ffmpeg="ffmpeg",
         raise SystemExit(
             f"expected_raw_sha256 형식 오류, 중단(fail-closed): "
             f"{expected_raw_sha256!r}")
+    for label, value in (("manifest_sha256", manifest_sha256),
+                         ("index_html_sha256", index_html_sha256)):
+        if value is not None and (
+                not isinstance(value, str)
+                or _SHA256_RE.fullmatch(value) is None):
+            raise SystemExit(
+                f"{label} 형식 오류, 중단(fail-closed): {value!r}")
     raw = pathlib.Path(raw_path)
     final = pathlib.Path(os.path.abspath(final_path))
     sidecar = final.with_name(final.name + ".loudness.json")
@@ -798,6 +826,8 @@ def export_normalized(raw_path, final_path, ffmpeg="ffmpeg",
             "tool": EXPORT_TOOL,
             "record_version": EXPORT_RECORD_VERSION,
             "manifest_revision": manifest_revision,
+            "manifest_sha256": manifest_sha256,
+            "index_html_sha256": index_html_sha256,
             "raw_file": str(raw), "raw_sha256": raw_sha256,
             "raw_size_bytes": raw.stat().st_size,
             "raw_measured": raw_measured,
@@ -871,4 +901,6 @@ if __name__ == "__main__":
     if args.export_raw:
         export_normalized(args.export_raw, args.export_final,
                           manifest_revision=build_summary["revision"],
-                          expected_raw_sha256=args.export_expected_raw_sha256)
+                          expected_raw_sha256=args.export_expected_raw_sha256,
+                          manifest_sha256=build_summary["manifest_sha256"],
+                          index_html_sha256=build_summary["index_html_sha256"])
