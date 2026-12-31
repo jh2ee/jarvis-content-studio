@@ -26,7 +26,12 @@
 - 자막(S3-karaoke)은 캔버스 높이의 75% 지점(1080x1920에서 top:1440px)에 둔다.
   72px 폰트·line-height 1.2 기준 자막 블록 하단 아래로 394px가 남아 하단
   UI safe-zone(최소 360px 확보 기준)과 겹치지 않는다.
+통합 export: 렌더된 raw MP4를 주면 같은 명령 안에서 loudnorm 2-pass
+(측정 -> 보정 -> 재측정 검증)까지 수행한다. 최종 파일이 목표
+-14.0±0.5 LUFS / TP ≤ -1.0 dBTP를 벗어나면 최종 파일을 만들지 않고
+중단하며(fail-closed), 측정값은 <final>.loudness.json에 기록한다.
 사용: python3 hyperframes_adapter.py <manifest.json> <out_project_dir> [--audio-volume 1.0]
+      [--export-raw <rendered_raw.mp4> --export-final <final.mp4>]
 """
 import argparse
 import hashlib
@@ -37,6 +42,7 @@ import os
 import pathlib
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -574,10 +580,163 @@ window.__timelines["main"] = tl;
     return summary
 
 
+LOUDNESS_TARGET_I = -14.0
+LOUDNESS_TARGET_TP = -1.0
+LOUDNESS_TARGET_LRA = 11.0
+LOUDNESS_TOLERANCE = 0.5
+
+
+def _parse_loudnorm_json(stderr_text):
+    """ffmpeg loudnorm print_format=json 출력에서 마지막 JSON 블록을 파싱한다."""
+    blocks = re.findall(r"\{[^{}]*\"input_i\"[^{}]*\}", stderr_text, re.S)
+    if not blocks:
+        raise SystemExit("loudnorm 측정 JSON을 찾지 못함, export 중단(fail-closed)")
+    try:
+        data = json.loads(blocks[-1])
+    except ValueError as e:
+        raise SystemExit(f"loudnorm 측정 JSON 파싱 실패, export 중단(fail-closed): {e}")
+    measured = {}
+    for key in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset"):
+        try:
+            value = float(data[key])
+        except (KeyError, TypeError, ValueError):
+            raise SystemExit(
+                f"loudnorm 측정값 {key} 없음/숫자 아님, export 중단(fail-closed): "
+                f"{data.get(key)!r}")
+        if not math.isfinite(value):
+            raise SystemExit(
+                f"loudnorm 측정값 {key}가 유한하지 않음(무음 등), export 중단"
+                f"(fail-closed): {value}")
+        measured[key] = value
+    return measured
+
+
+def measure_loudness(path, ffmpeg="ffmpeg"):
+    """MP4 첫 오디오 스트림의 integrated LUFS/true peak를 loudnorm으로 측정한다."""
+    proc = subprocess.run(
+        [ffmpeg, "-hide_banner", "-nostdin", "-i", str(path),
+         "-map", "0:a:0",
+         "-af", f"loudnorm=I={LOUDNESS_TARGET_I:g}:TP={LOUDNESS_TARGET_TP:g}"
+                f":LRA={LOUDNESS_TARGET_LRA:g}:print_format=json",
+         "-f", "null", "-"],
+        capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise SystemExit(
+            f"loudnorm 측정 실패(오디오 스트림 없음 등), export 중단(fail-closed): "
+            f"{proc.stderr.strip()[-500:]}")
+    return _parse_loudnorm_json(proc.stderr)
+
+
+def export_normalized(raw_path, final_path, ffmpeg="ffmpeg"):
+    """렌더된 raw MP4를 loudnorm 2-pass로 보정한 최종 MP4를 만든다.
+
+    1차 측정값으로 2차 보정 필터를 구성하고(영상 스트림 복사, AAC 48kHz),
+    보정본을 다시 측정해 -14.0±0.5 LUFS / TP ≤ -1.0 dBTP를 통과할 때만
+    최종 경로에 원자적으로 설치한다. 실패하면 기존 최종 파일을 건드리지
+    않고 중단한다. 측정 기록은 <final>.loudness.json에 남긴다.
+    """
+    raw = pathlib.Path(raw_path)
+    final = pathlib.Path(os.path.abspath(final_path))
+    if raw.is_symlink() or not raw.is_file():
+        raise SystemExit(f"export raw MP4가 실제 파일이 아님, 중단(fail-closed): {raw}")
+    if final.suffix.lower() != ".mp4":
+        raise SystemExit(f"export 최종 파일은 .mp4여야 함, 중단(fail-closed): {final}")
+    if pathlib.Path(os.path.abspath(raw)) == final:
+        raise SystemExit("export raw와 최종 경로가 같음, 중단(fail-closed)")
+    if final.is_symlink():
+        raise SystemExit(f"export 최종 경로가 심볼릭 링크임, 중단(fail-closed): {final}")
+    final.parent.mkdir(parents=True, exist_ok=True)
+    _assert_no_symlink_components(final)
+
+    raw_measured = measure_loudness(raw, ffmpeg)
+    gain_db = LOUDNESS_TARGET_I - raw_measured["input_i"]
+    # 선형 보정으로 true peak 목표를 넘기면 dynamic으로 낮춘다(조용한 왜곡 금지).
+    linear = raw_measured["input_tp"] + gain_db <= LOUDNESS_TARGET_TP
+    loudnorm_filter = (
+        f"loudnorm=I={LOUDNESS_TARGET_I:g}:TP={LOUDNESS_TARGET_TP:g}"
+        f":LRA={LOUDNESS_TARGET_LRA:g}"
+        f":measured_I={raw_measured['input_i']:.2f}"
+        f":measured_TP={raw_measured['input_tp']:.2f}"
+        f":measured_LRA={raw_measured['input_lra']:.2f}"
+        f":measured_thresh={raw_measured['input_thresh']:.2f}"
+        f":offset={raw_measured['target_offset']:.2f}"
+        f":linear={'true' if linear else 'false'},aresample=48000")
+
+    fd, tmp_name = tempfile.mkstemp(dir=final.parent, prefix=".hf-export-",
+                                    suffix=".mp4")
+    os.close(fd)
+    tmp = pathlib.Path(tmp_name)
+    try:
+        proc = subprocess.run(
+            [ffmpeg, "-hide_banner", "-nostdin", "-y", "-i", str(raw),
+             "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy",
+             "-af", loudnorm_filter, "-c:a", "aac", "-b:a", "192k",
+             "-ar", "48000", "-movflags", "+faststart", str(tmp)],
+            capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise SystemExit(
+                f"loudnorm 보정 인코딩 실패, export 중단(fail-closed): "
+                f"{proc.stderr.strip()[-500:]}")
+        final_measured = measure_loudness(tmp, ffmpeg)
+        if abs(final_measured["input_i"] - LOUDNESS_TARGET_I) > LOUDNESS_TOLERANCE \
+                or final_measured["input_tp"] > LOUDNESS_TARGET_TP:
+            raise SystemExit(
+                f"보정 후 측정값이 목표 밖이라 최종 파일을 만들지 않음(fail-closed): "
+                f"{final_measured['input_i']:.2f} LUFS / "
+                f"{final_measured['input_tp']:.2f} dBTP "
+                f"(목표 {LOUDNESS_TARGET_I:g}±{LOUDNESS_TOLERANCE:g} LUFS, "
+                f"TP ≤ {LOUDNESS_TARGET_TP:g} dBTP)")
+        _assert_no_symlink_components(final)
+        if final.is_symlink():
+            raise SystemExit(
+                f"export 최종 경로가 심볼릭 링크로 바뀜, 중단(fail-closed): {final}")
+        os.replace(tmp, final)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+    summary = {
+        "tool": "hyperframes_adapter export_normalized (loudnorm 2-pass)",
+        "raw_file": str(raw), "raw_sha256": _sha256_file(raw),
+        "raw_size_bytes": raw.stat().st_size,
+        "raw_measured": raw_measured,
+        "filter": loudnorm_filter, "linear": linear,
+        "video": "stream copy (no re-encode)",
+        "audio": "aac 192k 48kHz",
+        "target": {"integrated_lufs": LOUDNESS_TARGET_I,
+                   "tolerance_lufs": LOUDNESS_TOLERANCE,
+                   "true_peak_max_dbtp": LOUDNESS_TARGET_TP,
+                   "lra": LOUDNESS_TARGET_LRA},
+        "final_file": str(final), "final_sha256": _sha256_file(final),
+        "final_size_bytes": final.stat().st_size,
+        "final_measured": final_measured,
+        "verdict": "PASS",
+    }
+    sidecar = final.with_name(final.name + ".loudness.json")
+    fd, sidecar_tmp_name = tempfile.mkstemp(dir=final.parent,
+                                            prefix=".hf-loudness-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+        os.replace(sidecar_tmp_name, sidecar)
+    finally:
+        if os.path.exists(sidecar_tmp_name):
+            os.unlink(sidecar_tmp_name)
+    summary["loudness_record"] = str(sidecar)
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return summary
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("manifest")
     ap.add_argument("out_dir")
     ap.add_argument("--audio-volume", type=float, default=1.0)
+    ap.add_argument("--export-raw", help="렌더된 raw MP4 (통합 export 입력)")
+    ap.add_argument("--export-final", help="loudnorm 보정 최종 MP4 경로")
     args = ap.parse_args()
+    if bool(args.export_raw) != bool(args.export_final):
+        ap.error("--export-raw와 --export-final은 함께 지정해야 합니다")
     build(args.manifest, args.out_dir, args.audio_volume)
+    if args.export_raw:
+        export_normalized(args.export_raw, args.export_final)
