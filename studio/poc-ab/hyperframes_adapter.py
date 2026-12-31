@@ -27,6 +27,7 @@ import pathlib
 import re
 import shutil
 import sys
+import tempfile
 
 # GSAP 로컬 번들 (CDN 의존 제거, 재현성·오프라인 안정성)
 # - version: 3.15.0 (파일 헤더 "GSAP 3.15.0" 기준, HyperFrames 0.10.78 vendored 사본)
@@ -41,7 +42,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "manifest"))
 from validate_manifest import validate, verify_asset_files, _safe_relative_origin  # noqa: E402
 
-SAFE_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+SAFE_ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 SUPPORTED_TRANSITIONS = {"cut", "dissolve", "fade"}
 SUPPORTED_FITS = {"cover", "contain", "fill"}
 SUPPORTED_ROLES = {"top", "bottom_creator", "full", "overlay"}
@@ -104,7 +105,7 @@ def adapter_gate(m, skipped):
         errors.append(f"fixture 자산은 렌더 대상이 아님(존재하지 않는 파일 링크 금지): {skipped}")
 
     def check_id(value, label):
-        if not isinstance(value, str) or not SAFE_ID.match(value):
+        if not isinstance(value, str) or not SAFE_ID.fullmatch(value):
             errors.append(f"{label} id가 안전하지 않음(영문 시작, 영숫자/-/_만 허용): {value!r}")
 
     check_id(m.get("project", {}).get("id"), "project")
@@ -170,7 +171,52 @@ def adapter_gate(m, skipped):
         a = assets.get(tr.get("asset_id"))
         if a is not None and a.get("kind") != "audio":
             errors.append(f"audio track {tr.get('id')} asset kind가 audio가 아님: {a.get('kind')!r}")
+
+    # 생성 DOM id까지 포함해 유일성 강제 (cap-*/fade-*/audio-* 충돌 시 중복 DOM 방지)
+    dom_ids = [("root", "composition root")]
+    for scene in m.get("scenes", []):
+        for tr in scene.get("tracks", []):
+            dom_ids.append((tr.get("id"), f"track {tr.get('id')}"))
+            if (tr.get("transition_in") or {}).get("type") == "fade":
+                dom_ids.append((f"fade-{tr.get('id')}", f"fade overlay {tr.get('id')}"))
+    for cap in m.get("captions", []):
+        for i in range(len(cap.get("words", []))):
+            dom_ids.append((f"cap-{cap.get('id')}-w{i}", f"caption word {cap.get('id')}#{i}"))
+    for tr in m.get("audio", {}).get("tracks", []):
+        dom_ids.append((f"audio-{tr.get('id')}", f"audio {tr.get('id')}"))
+    seen_dom = {}
+    for dom_id, label in dom_ids:
+        if dom_id in seen_dom:
+            errors.append(f"DOM id 중복: {dom_id!r} ({seen_dom[dom_id]} vs {label})")
+        else:
+            seen_dom[dom_id] = label
     return errors
+
+
+
+def _install_staging(stage, out):
+    """staging 산출물을 out에 설치한다. 심볼릭 링크를 따라가지 않는다.
+
+    out 자체나 중간 디렉터리, 목적 파일이 심볼릭 링크면 링크를 제거하고
+    실제 디렉터리/파일로 교체하므로 외부 파일이 덮어써지지 않는다.
+    """
+    if out.is_symlink():
+        out.unlink()
+    out.mkdir(parents=True, exist_ok=True)
+    for src in sorted(stage.rglob("*")):
+        if src.is_dir():
+            continue
+        rel = src.relative_to(stage)
+        dst = out / rel
+        cur = out
+        for part in rel.parts[:-1]:
+            cur = cur / part
+            if cur.is_symlink():
+                cur.unlink()
+            cur.mkdir(exist_ok=True)
+        if dst.is_symlink() or dst.exists():
+            dst.unlink()
+        shutil.copyfile(src, dst)
 
 
 def sec(ms):
@@ -252,6 +298,10 @@ def build(manifest_path, out_dir, audio_volume=1.0):
                 kfs.sort(key=lambda k: k["at_ms"])
                 for prev, cur in zip(kfs, kfs[1:]):
                     if cur["interpolation"] == "hold":
+                        # hold 구간 동안 prev 값을 먼저 적용해야 첫 값이 누락되지 않는다
+                        tweens.append(
+                            f'tl.set({selector},{{{gsap_prop}:{json.dumps(prev["value"])}}},'
+                            f'{sec(start + prev["at_ms"])});')
                         tweens.append(
                             f'tl.set({selector},{{{gsap_prop}:{json.dumps(cur["value"])}}},'
                             f'{sec(start + cur["at_ms"])});')
@@ -308,32 +358,36 @@ window.__timelines["main"] = tl;
 </script>
 </body></html>
 """
-    (out / "assets").mkdir(parents=True, exist_ok=True)
-    out_resolved = out.resolve()
-    for a in m["assets"]:
-        src, dst = HERE / a["origin"], out / a["origin"]
-        # dst 자체는 기존 심볼릭 링크라 resolve하면 원본을 가리키므로 부모만 검증한다.
-        if not src.resolve().is_relative_to(HERE) \
-                or not dst.parent.resolve().is_relative_to(out_resolved):
-            raise SystemExit(f"asset 경로가 허용 범위를 벗어남, 렌더 중단(fail-closed): {a['origin']}")
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if dst.is_symlink() or dst.exists():
-            dst.unlink()
-        # 심볼릭 링크는 HyperFrames 렌더가 "프로젝트 폴더 밖"으로 판정해
-        # 미디어를 누락시킨다(2026-12-31 실렌더 확인). 실제 파일로 복사한다.
-        shutil.copyfile(src, dst)
-    (out / "index.html").write_text(doc)
-    (out / "vendor").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(GSAP_VENDOR, out / "vendor" / "gsap.min.js")
-    summary = {"manifest": str(manifest_path), "revision": m["revision"]["id"],
-               "project_dir": str(out), "duration_ms": duration_ms, "fps": fps,
-               "clips": len(clips), "tweens": tweens, "audio_volume": audio_volume,
-               "audio_tracks": audio_tracks, "transitions": transitions,
-               "gsap": {"version": GSAP_VERSION, "sha256": gsap_sha,
-                        "license": GSAP_LICENSE, "src": "vendor/gsap.min.js"},
-               "validator": "PASS", "skipped_assets": skipped,
-               "approvals": m["approvals"]}
-    (out / "adapter-summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+    # 안전한 staging: 먼저 임시 디렉터리에 전부 쓰고, 심볼릭 링크를 따라가지
+    # 않는 설치 단계로만 out에 반영한다 (기존 index.html 링크로 외부 파일
+    # 덮어쓰기 방지).
+    out_abs = out if out.is_absolute() else pathlib.Path.cwd() / out
+    out_abs.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out_abs.parent, prefix=".hf-stage-") as td:
+        stage = pathlib.Path(td)
+        for a in m["assets"]:
+            src = HERE / a["origin"]
+            if not src.resolve().is_relative_to(HERE):
+                raise SystemExit(f"asset 경로가 허용 범위를 벗어남, 렌더 중단(fail-closed): {a['origin']}")
+            dst = stage / a["origin"]
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            # 심볼릭 링크는 HyperFrames 렌더가 "프로젝트 폴더 밖"으로 판정해
+            # 미디어를 누락시킨다(2026-12-31 실렌더 확인). 실제 파일로 복사한다.
+            shutil.copyfile(src, dst)
+        (stage / "index.html").write_text(doc)
+        (stage / "vendor").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(GSAP_VENDOR, stage / "vendor" / "gsap.min.js")
+        summary_path_stage = stage / "adapter-summary.json"
+        summary = {"manifest": str(manifest_path), "revision": m["revision"]["id"],
+                   "project_dir": str(out), "duration_ms": duration_ms, "fps": fps,
+                   "clips": len(clips), "tweens": tweens, "audio_volume": audio_volume,
+                   "audio_tracks": audio_tracks, "transitions": transitions,
+                   "gsap": {"version": GSAP_VERSION, "sha256": gsap_sha,
+                            "license": GSAP_LICENSE, "src": "vendor/gsap.min.js"},
+                   "validator": "PASS", "skipped_assets": skipped,
+                   "approvals": m["approvals"]}
+        summary_path_stage.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+        _install_staging(stage, out_abs)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return summary
 
