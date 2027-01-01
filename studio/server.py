@@ -629,6 +629,14 @@ class H(BaseHTTPRequestHandler):
                 return self.send_file(str(index))
             return self.send_file(safe_join(
                 str(sb.preview_dir / revision), rest))
+        if path.startswith("/manifest-final/"):
+            # 최종/원본 MP4는 loudness sidecar 해시와 일치할 때만 제공한다.
+            name = path[len("/manifest-final/"):]
+            try:
+                return self.send_file(
+                    str(_manifest_sandbox().verify_final_file(name)))
+            except manifest_sandbox.SandboxError as e:
+                return self.send_json({"error": str(e)}, e.status)
         if path == "/api/agent/local-status":
             return self.send_json({"cli_found": local_agent.available()})
         if path == "/api/health":
@@ -801,17 +809,26 @@ class H(BaseHTTPRequestHandler):
         body = self.mutation(limit)
         if body is None:
             return
-        m = re.fullmatch(r"/api/manifest/sandbox/(preview|undo|redo|export)", path)
+        m = re.fullmatch(
+            r"/api/manifest/sandbox/(preview|undo|redo|export|final-export)",
+            path)
         if m:
             sb = _manifest_sandbox()
             try:
                 if m.group(1) in ("undo", "redo"):
                     return self.send_json(
                         getattr(sb, m.group(1))(body.get("base_revision")))
-                result = getattr(sb, m.group(1))(body.get("revision"))
+                method = "final_export" if m.group(1) == "final-export" \
+                    else m.group(1)
+                result = getattr(sb, method)(body.get("revision"))
                 if m.group(1) == "preview":
                     result["preview_url"] = \
                         "/manifest-preview/" + result["preview_path"]
+                if m.group(1) == "final-export":
+                    result["final_url"] = \
+                        "/manifest-final/" + result["final_file"]
+                    result["raw_url"] = \
+                        "/manifest-final/" + result["raw_file"]
                 return self.send_json(result)
             except manifest_sandbox.SandboxError as e:
                 return self.send_json({"error": str(e)}, e.status)

@@ -3,12 +3,16 @@
 import copy
 import hashlib
 import json
+import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+import manifest_sandbox  # noqa: E402
 from manifest_sandbox import ManifestSandbox, SandboxError  # noqa: E402
 
 
@@ -251,6 +255,258 @@ class ManifestSandboxTest(unittest.TestCase):
         doc["approvals"]["publish"] = "approved"
         with self.assertRaises(SandboxError):
             self.sb.save(doc, cur["revision"])
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),
+                         "ffmpeg/ffprobe 필요")
+    def test_final_export_same_revision_and_failure_preserves_last_good(self):
+        # 실제 CLI 렌더 대신 manifest 캔버스/길이와 같은 MP4를 만드는
+        # renderer seam으로 원본 렌더를 대체한다. probe·loudnorm·설치는
+        # 실제 ffmpeg 경로를 그대로 탄다.
+        template = pathlib.Path(self.tmp.name) / "raw-template.mp4"
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i",
+             "color=c=blue:s=1080x1920:r=30:d=18",
+             "-f", "lavfi", "-i", "sine=frequency=440:duration=18",
+             "-af", "volume=0.1", "-c:v", "libx264", "-preset", "ultrafast",
+             "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+             str(template)], check=True, timeout=300)
+
+        def good_renderer(composition_dir, raw_path):
+            self.assertTrue((composition_dir / "index.html").is_file())
+            shutil.copyfile(template, raw_path)
+
+        seed_rev = self.sb.current()["revision"]
+        sb = ManifestSandbox(root=self.sb.root, renderer=good_renderer)
+        result = sb.final_export(seed_rev)
+        self.assertEqual(result["revision"], seed_rev)
+        self.assertEqual(result["publish"], "not-approved")
+        self.assertEqual(result["raw_probe"]["width"], 1080)
+        self.assertEqual(result["raw_probe"]["height"], 1920)
+        # 최종본은 revision+SHA 불변 이름으로 설치되고 고정 final.mp4는 없다
+        self.assertEqual(
+            result["final_file"],
+            f"final-{seed_rev}-{result['final_sha256'][:12]}.mp4")
+        self.assertFalse(sb.final_path.exists())
+        final_path = sb.final_dir / result["final_file"]
+        final_bytes = final_path.read_bytes()
+        self.assertTrue(final_bytes)
+        self.assertEqual(
+            hashlib.sha256(final_bytes).hexdigest(),
+            result["final_sha256"])
+        sidecar_path = sb.final_dir / (result["final_file"]
+                                       + ".loudness.json")
+        sidecar = json.loads(sidecar_path.read_text())
+        self.assertEqual(sidecar["manifest_revision"], seed_rev)
+        self.assertEqual(sidecar["manifest_sha256"],
+                         result["manifest_sha256"])
+        self.assertEqual(sidecar["index_html_sha256"],
+                         result["index_html_sha256"])
+        self.assertEqual(sidecar["raw_sha256"], result["raw_sha256"])
+        self.assertEqual(sidecar["final_sha256"], result["final_sha256"])
+        measured = sidecar["final_measured"]
+        self.assertLessEqual(abs(measured["input_i"] - (-14.0)), 0.5)
+        self.assertLessEqual(measured["input_tp"], -1.0)
+        # 렌더 로그가 revision+raw SHA와 함께 보존된다
+        render_log = json.loads(
+            (sb.final_dir / result["render_log_file"]).read_text())
+        self.assertEqual(render_log["revision"], seed_rev)
+        self.assertEqual(render_log["raw_sha256"], result["raw_sha256"])
+        self.assertEqual(
+            hashlib.sha256(
+                (sb.final_dir / result["render_log_file"]).read_bytes()
+            ).hexdigest(),
+            result["render_log_sha256"])
+        # 로그 이름에 내용 해시가 박히고 sidecar에 정확히 연결된다
+        self.assertTrue(result["render_log_file"].endswith(
+            f"-{result['render_log_sha256'][:12]}.json"))
+        self.assertEqual(sidecar["render_log_file"],
+                         result["render_log_file"])
+        self.assertEqual(sidecar["render_log_sha256"],
+                         result["render_log_sha256"])
+        render_log_bytes = (
+            sb.final_dir / result["render_log_file"]).read_bytes()
+        # 제공 경로는 sidecar 해시와 일치할 때만 연다
+        self.assertEqual(sb.verify_final_file(result["final_file"]),
+                         final_path)
+        self.assertEqual(sb.verify_final_file(result["raw_file"]),
+                         sb.final_dir / result["raw_file"])
+        with self.assertRaises(SandboxError) as ctx:
+            sb.verify_final_file("final.mp4")
+        self.assertEqual(ctx.exception.status, 404)
+        # 현재 revision 최종본 정보가 current()에 실린다
+        cur_final = self.sb.current()["final"]
+        self.assertEqual(cur_final["revision"], seed_rev)
+        self.assertEqual(cur_final["final_file"], result["final_file"])
+        with self.assertRaises(SandboxError):
+            sb.verify_final_file("../current.json")
+        sidecar_bytes = sidecar_path.read_bytes()
+
+        def assert_last_good_preserved():
+            self.assertEqual(final_path.read_bytes(), final_bytes)
+            self.assertEqual(sidecar_path.read_bytes(), sidecar_bytes)
+
+        # 렌더 실패: 마지막 정상본 보존
+        def failing_renderer(composition_dir, raw_path):
+            raise RuntimeError("render boom")
+        sb_fail = ManifestSandbox(root=self.sb.root,
+                                  renderer=failing_renderer)
+        with self.assertRaises(SandboxError):
+            sb_fail.final_export(seed_rev)
+        assert_last_good_preserved()
+
+        # 깨진 원본(probe 실패): 마지막 정상본 보존
+        def garbage_renderer(composition_dir, raw_path):
+            pathlib.Path(raw_path).write_bytes(b"not an mp4")
+        sb_garbage = ManifestSandbox(root=self.sb.root,
+                                     renderer=garbage_renderer)
+        with self.assertRaises(SandboxError):
+            sb_garbage.final_export(seed_rev)
+        assert_last_good_preserved()
+
+        # stale revision 최종 export는 409이고 마지막 정상본 보존
+        rev1 = self.sb.save(self.edited_doc("최종"), seed_rev)["revision"]
+        with self.assertRaises(SandboxError) as ctx:
+            sb.final_export(seed_rev)
+        self.assertEqual(ctx.exception.status, 409)
+        assert_last_good_preserved()
+        self.assertEqual(self.sb.current()["revision"], rev1)
+        # 새 revision 저장 뒤 기존 final/raw URL은 409로 막히고,
+        # current()는 링크용 파일명 없이 마지막 정상본만 알린다
+        for name in (result["final_file"], result["raw_file"]):
+            with self.assertRaises(SandboxError) as ctx:
+                sb.verify_final_file(name)
+            self.assertEqual(ctx.exception.status, 409)
+        cur = self.sb.current()
+        self.assertIsNone(cur["final"])
+        self.assertEqual(cur["last_good_final"]["revision"], seed_rev)
+        self.assertNotIn("final_file", cur["last_good_final"])
+        # undo로 돌아오면 같은 불변 파일이 다시 제공된다
+        self.assertEqual(self.sb.undo(rev1)["revision"], seed_rev)
+        self.assertEqual(sb.verify_final_file(result["final_file"]),
+                         final_path)
+        # 동일 revision+raw 재export는 이전 render-log를 덮어쓰지
+        # 않고, 반환 로그는 sidecar에 연결된 로그와 같다
+        again = sb.final_export(seed_rev)
+        self.assertEqual(again["render_log_file"],
+                         result["render_log_file"])
+        self.assertEqual(again["render_log_sha256"],
+                         result["render_log_sha256"])
+        self.assertEqual(
+            (sb.final_dir / result["render_log_file"]).read_bytes(),
+            render_log_bytes)
+        assert_last_good_preserved()
+
+        # sidecar 설치 실패(OSError 주입) 시 orphan final이 남지
+        # 않고, 동일 revision/raw 재시도가 잔여물 없이 성공한다
+        rev2 = self.sb.save(self.edited_doc("복구"), seed_rev)["revision"]
+        original_write = manifest_sandbox._atomic_write_json
+
+        def failing_sidecar_write(path, data):
+            if path.name.startswith(f"final-{rev2}-") and \
+                    path.name.endswith(".mp4.loudness.json"):
+                raise OSError("injected sidecar failure")
+            return original_write(path, data)
+
+        manifest_sandbox._atomic_write_json = failing_sidecar_write
+        try:
+            with self.assertRaises(SandboxError) as ctx:
+                sb.final_export(rev2)
+            self.assertEqual(ctx.exception.status, 500)
+        finally:
+            manifest_sandbox._atomic_write_json = original_write
+        self.assertEqual(
+            list(sb.final_dir.glob(f"final-{rev2}-*.mp4")), [])
+        self.assertEqual(
+            list(sb.final_dir.glob(f"final-{rev2}-*.loudness.json")),
+            [])
+        assert_last_good_preserved()
+        retried = sb.final_export(rev2)
+        self.assertEqual(retried["revision"], rev2)
+        retried_sidecar = json.loads(
+            (sb.final_dir / (retried["final_file"]
+                             + ".loudness.json")).read_text())
+        self.assertEqual(retried_sidecar["render_log_file"],
+                         retried["render_log_file"])
+        self.assertEqual(retried_sidecar["render_log_sha256"],
+                         retried["render_log_sha256"])
+        self.assertEqual(
+            hashlib.sha256(
+                (sb.final_dir
+                 / retried["render_log_file"]).read_bytes()
+            ).hexdigest(),
+            retried["render_log_sha256"])
+        self.assertEqual(sb.verify_final_file(retried["final_file"]),
+                         sb.final_dir / retried["final_file"])
+        assert_last_good_preserved()
+
+    def test_render_env_tmpdir_and_browser_detection(self):
+        home = pathlib.Path(self.tmp.name) / "home"
+        chrome = (home / ".cache" / "puppeteer" / "chrome-headless-shell"
+                  / "linux-1" / "chrome-headless-shell-linux64"
+                  / "chrome-headless-shell")
+        chrome.parent.mkdir(parents=True)
+        chrome.write_text("#!/bin/sh\n")
+        chrome.chmod(0o755)
+        saved = os.environ.pop("HYPERFRAMES_BROWSER_PATH", None)
+        try:
+            env = self.sb._render_env(home=home)
+        finally:
+            if saved is not None:
+                os.environ["HYPERFRAMES_BROWSER_PATH"] = saved
+        self.assertEqual(env["TMPDIR"], str(self.sb.root / "render-tmp"))
+        self.assertEqual(env["HYPERFRAMES_BROWSER_PATH"], str(chrome))
+
+    def test_render_raw_preserves_cli_success_stdout(self):
+        # 실제 CLI 성공 stdout을 버리지 않고 로그로 반환한다
+        calls = []
+
+        def fake_run(cmd, capture_output, text, timeout, env):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="render ok 540 frames\n", stderr="warn\n")
+
+        original = manifest_sandbox.subprocess.run
+        manifest_sandbox.subprocess.run = fake_run
+        try:
+            log = self.sb._render_raw(
+                pathlib.Path(self.tmp.name),
+                pathlib.Path(self.tmp.name) / "raw.mp4")
+        finally:
+            manifest_sandbox.subprocess.run = original
+        self.assertEqual(log["returncode"], 0)
+        self.assertEqual(log["stdout"], "render ok 540 frames\n")
+        self.assertEqual(log["stderr"], "warn\n")
+        self.assertEqual(log["command"], calls[0])
+
+    def test_editor_html_final_export_ui(self):
+        html = (pathlib.Path(__file__).resolve().parent.parent
+                / "manifest.html").read_text()
+        self.assertIn('id="final-export"', html)
+        self.assertIn("/api/manifest/sandbox/final-export", html)
+        self.assertIn('id="final-link"', html)
+        self.assertIn('id="raw-link"', html)
+        self.assertIn("j.revision!==requestedRevision", html)
+        self.assertIn("마지막 정상 최종본이 보존", html)
+        # stale 최종본 링크 차단: 저장·undo·redo·재열기·다른 탭·지연 응답
+        self.assertIn('id="final-status"', html)
+        self.assertIn("function hideFinalLinks", html)
+        self.assertIn("function showFinalLinks", html)
+        self.assertIn("revision!==requestedRevision", html)
+        self.assertIn("last_good_final", html)
+        self.assertIn("refreshFinalLinksFromServer", html)
+        self.assertIn("final_sha256.slice(0,12)", html)
+        # 미저장 편집 stale 차단: dirty/edit-generation을 유지해
+        # focus/visibility refresh와 export 지연 응답이 서버
+        # revision이 같다는 이유로 이전 링크를 복원하지 못한다
+        self.assertIn("let dirty=false, editGeneration=0", html)
+        self.assertIn("dirty=true;editGeneration++", html)
+        self.assertIn(
+            "if(dirty||editGeneration!==requestedGeneration)", html)
+        self.assertIn(
+            "dirty||editGeneration!==requestedGeneration", html)
+        self.assertIn("미저장 편집이 있어 최종본 링크를 숨겼습니다",
+                      html)
 
 
 class EditorManifestModeIsolationTest(unittest.TestCase):

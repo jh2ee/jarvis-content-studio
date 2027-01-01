@@ -18,7 +18,9 @@ iframe{width:360px;height:640px;border:1px solid #999;background:#000}
 <h1>Manifest 샌드박스 에디터</h1>
 <p>편집(자막) → manifest 저장(새 revision) → preview → undo/redo/재열기 →
 동일 revision export. 실제 자산·비용·게시·머지 없음.
-export는 HyperFrames composition이며 최종 MP4·게시 gate는 미검증입니다.</p>
+Export는 HyperFrames composition이고, 최종 MP4 버튼은 같은 revision을
+실제 렌더해 loudnorm(-14 LUFS)까지 마친 MP4를 만듭니다.
+실패하면 마지막 정상 최종본이 보존되며, 게시 gate는 미검증입니다.</p>
 <div>
 <button onclick="load()">재열기</button>
 <button onclick="save()">저장</button>
@@ -26,6 +28,10 @@ export는 HyperFrames composition이며 최종 MP4·게시 gate는 미검증입�
 <button onclick="undo()">Undo</button>
 <button onclick="redo()">Redo</button>
 <button onclick="exportRev()">동일 revision Export</button>
+<button id="final-export" onclick="finalExport()">최종 MP4 + loudnorm</button>
+<a id="final-link" hidden target="_blank" rel="noopener">최종 MP4 열기</a>
+<a id="raw-link" hidden target="_blank" rel="noopener">원본 MP4 열기</a>
+<span id="final-status"></span>
 </div>
 <pre id="meta">로딩 중…</pre>
 <div class="row"><div class="col" id="captions"></div>
@@ -44,10 +50,101 @@ export는 HyperFrames composition이며 최종 MP4·게시 gate는 미검증입�
 <h3>결과</h3><pre id="log"></pre>
 <script>
 let doc=null, revision=null, previewRevision=null, player=null;
+let finalRevision=null;
+// 미저장 편집 상태. 서버 revision이 같아도 화면의 자막이 저장본과
+// 다르면 이전 최종본 링크를 다시 노출하면 안 된다. editGeneration은
+// 비동기 응답(refresh/export/load/save)이 도착하는 동안 새 입력이
+// 생겼는지 구분한다.
+let dirty=false, editGeneration=0;
 const $=id=>document.getElementById(id);
 function show(x){$('log').textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
 async function api(path,opt){const r=await fetch(path,opt);const j=await r.json();
   if(!r.ok)throw new Error(j.error||r.status);return j}
+// 최종/원본 링크는 revision+SHA 불변 파일에만 연결한다. revision이
+// 바뀌거나(저장·undo·redo·재열기·다른 탭) 편집이 시작되면 이전 링크를
+// 숨겨 구버전 라벨에 새 파일이 섞이지 않게 한다. 서버도 현재 revision과
+// 다른 기존 final/raw URL을 409로 막는다.
+function hideFinalLinks(message){
+  finalRevision=null;
+  for(const id of ['final-link','raw-link']){
+    const link=$(id);
+    link.hidden=true;
+    link.removeAttribute('href');
+  }
+  if(message)$('final-status').textContent=message;
+}
+function showFinalLinks(info){
+  if(dirty){
+    hideFinalLinks('미저장 편집이 있어 최종본 링크를 숨겼습니다. '+
+      '저장 후 다시 export하세요.');
+    return false;
+  }
+  if(!info||info.revision!==revision||
+     !info.final_file||!info.raw_file||
+     !info.final_sha256||!info.raw_sha256){
+    hideFinalLinks(info&&info.revision?
+      '마지막 정상본('+info.revision+')은 현재 revision과 달라 링크를 숨겼습니다.':
+      '');
+    return false;
+  }
+  finalRevision=info.revision;
+  const finalLink=$('final-link');
+  finalLink.href='/manifest-final/'+info.final_file;
+  const lufs=info.final_measured&&
+    Number.isFinite(info.final_measured.input_i)?
+    ', '+info.final_measured.input_i.toFixed(2)+' LUFS':'';
+  finalLink.textContent='최종 MP4 열기 ('+info.revision+', sha '+
+    info.final_sha256.slice(0,12)+lufs+')';
+  finalLink.hidden=false;
+  const rawLink=$('raw-link');
+  rawLink.href='/manifest-final/'+info.raw_file;
+  rawLink.textContent='원본 MP4 열기 ('+info.revision+', sha '+
+    info.raw_sha256.slice(0,12)+')';
+  rawLink.hidden=false;
+  $('final-status').textContent='';
+  return true;
+}
+function invalidateFinalLinksIfRevisionChanged(){
+  if(finalRevision!==null&&finalRevision!==revision){
+    hideFinalLinks('revision이 바뀌어 이전 최종본 링크를 숨겼습니다. '+
+      '현재 revision으로 다시 export하세요.');
+  }
+}
+async function refreshFinalLinksFromServer(){
+  const requestedGeneration=editGeneration;
+  const requestedRevision=revision;
+  try{
+    const j=await api('/api/manifest/sandbox');
+    if(dirty||editGeneration!==requestedGeneration){
+      // focus/visibility refresh가 도착해도 미저장 편집 중에는
+      // 서버 revision이 같다는 이유로 이전 링크를 복원하지 않는다.
+      hideFinalLinks('미저장 편집이 있어 최종본 링크를 숨겼습니다. '+
+        '저장 후 다시 export하세요.');
+      return;
+    }
+    if(revision!==requestedRevision||j.revision!==revision){
+      hideFinalLinks('다른 탭/서버에서 새 revision('+j.revision+')이 '+
+        '저장되어 이전 최종본 링크를 숨겼습니다. 재열기하세요.');
+      return;
+    }
+    if(j.final)showFinalLinks(j.final);
+    else if(j.last_good_final){
+      hideFinalLinks('마지막 정상본('+j.last_good_final.revision+
+        ')은 현재 revision과 달라 링크를 숨겼습니다.');
+    }else hideFinalLinks('');
+  }catch(e){
+    hideFinalLinks('서버 revision 확인 실패로 최종본 링크를 숨겼습니다: '+
+      e.message);
+  }
+}
+if(typeof window!=='undefined'&&window.addEventListener){
+  window.addEventListener('focus',refreshFinalLinksFromServer);
+}
+if(typeof document!=='undefined'&&document.addEventListener){
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden)refreshFinalLinksFromServer();
+  });
+}
 function render(){
   $('meta').textContent='revision: '+revision+'\nproject: '+doc.project.id+
     '\n제목: '+doc.project.title;
@@ -58,6 +155,11 @@ function render(){
     label.textContent=c.id+' ('+c.start_ms+'–'+c.end_ms+'ms)';
     const ta=document.createElement('textarea');
     ta.dataset.i=i;ta.value=c.text;
+    ta.addEventListener('input',()=>{
+      dirty=true;editGeneration++;
+      hideFinalLinks(
+        '미저장 편집이 있어 최종본 링크를 숨겼습니다. 저장 후 다시 export하세요.');
+    });
     box.append(label,ta);});
 }
 
@@ -112,6 +214,8 @@ async function verifyServerRevisionBeforePlay(){
   try{
     const j=await api('/api/manifest/sandbox');
     if(j.revision!==previewRevision||j.revision!==revision){
+      hideFinalLinks('다른 탭/서버에서 새 revision('+j.revision+')이 '+
+        '저장되어 이전 최종본 링크를 숨겼습니다. 재열기하세요.');
       const stalePreview=previewRevision;
       const localRevision=revision;
       stopPlayer('다른 탭/서버에서 새 revision('+j.revision+')이 '+
@@ -312,14 +416,28 @@ $('seek').addEventListener('change',()=>{
   if(player&&previewRevision===revision)verifyServerRevisionBeforePlay();
 });
 
-async function load(){try{const j=await api('/api/manifest/sandbox');
+async function load(){const requestedGeneration=editGeneration;
+  try{const j=await api('/api/manifest/sandbox');
   doc=j.manifest;revision=j.revision;render();
   invalidatePlayerIfRevisionChanged();
+  // 재열기가 끝난 시점까지 새 입력이 없었을 때만 미저장 상태를
+  // 해제한다. 도착 전 입력이 있었다면 링크를 복원하지 않는다.
+  if(editGeneration===requestedGeneration)dirty=false;
+  if(dirty)hideFinalLinks('미저장 편집이 있어 최종본 링크를 '+
+    '숨겼습니다. 저장 후 다시 export하세요.');
+  else if(j.final)showFinalLinks(j.final);
+  else if(j.last_good_final)hideFinalLinks(
+    '마지막 정상본('+j.last_good_final.revision+')은 현재 revision과 '+
+    '달라 링크를 숨겼습니다. 현재 revision으로 다시 export하세요.');
+  else hideFinalLinks('');
   show({revision:j.revision,can_undo:j.can_undo,can_redo:j.can_redo,
     redo_revision:j.redo_revision,manifest_sha256:j.manifest_sha256,
+    final:j.final,last_good_final:j.last_good_final,
     history:j.history});
-}catch(e){show('오류: '+e.message)}}
-async function save(){try{
+}catch(e){hideFinalLinks('재열기 실패로 최종본 링크를 숨겼습니다.');
+  show('오류: '+e.message)}}
+async function save(){const requestedGeneration=editGeneration;
+  try{
   document.querySelectorAll('textarea').forEach(t=>{
     const cap=doc.captions[+t.dataset.i];
     const words=t.value.trim().split(/\s+/).filter(Boolean);
@@ -335,7 +453,12 @@ async function save(){try{
   const j=await api('/api/manifest/sandbox',{method:'PUT',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({manifest:doc,base_revision:revision})});
-  revision=j.revision;render();invalidatePlayerIfRevisionChanged();show(j);
+  revision=j.revision;render();invalidatePlayerIfRevisionChanged();
+  // 저장 요청 중 새 입력이 생겼으면 그 입력은 아직 미저장이다.
+  if(editGeneration===requestedGeneration)dirty=false;
+  hideFinalLinks('새 revision('+revision+') 저장으로 이전 최종본 '+
+    '링크를 숨겼습니다. 현재 revision으로 다시 export하세요.');
+  show(j);
 }catch(e){show('오류: '+e.message)}}
 async function preview(){try{
   const requestedRevision=revision;
@@ -369,12 +492,14 @@ async function undo(){try{
   const j=await api('/api/manifest/sandbox/undo',{method:'POST',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({base_revision:revision})});
+  hideFinalLinks('undo로 revision이 바뀌어 이전 최종본 링크를 숨겼습니다.');
   show(j);await load();
 }catch(e){show('오류: '+e.message)}}
 async function redo(){try{
   const j=await api('/api/manifest/sandbox/redo',{method:'POST',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({base_revision:revision})});
+  hideFinalLinks('redo로 revision이 바뀌어 이전 최종본 링크를 숨겼습니다.');
   show(j);await load();
 }catch(e){show('오류: '+e.message)}}
 async function exportRev(){try{
@@ -383,5 +508,44 @@ async function exportRev(){try{
     body:JSON.stringify({revision})});
   show(j);
 }catch(e){show('오류: '+e.message)}}
+async function finalExport(){
+  const requestedRevision=revision;
+  const requestedGeneration=editGeneration;
+  if(dirty){
+    hideFinalLinks('미저장 편집이 있어 최종본 링크를 숨겼습니다. '+
+      '저장 후 다시 export하세요.');
+    show('오류: 미저장 편집이 있어 최종 MP4 export를 시작하지 '+
+      '않았습니다. 저장 후 다시 export하세요.');
+    return;
+  }
+  const button=$('final-export');
+  button.disabled=true;
+  show('최종 MP4 렌더 중입니다: '+requestedRevision+
+    ' (실패하면 마지막 정상 최종본이 보존됩니다)');
+  try{
+    const j=await api('/api/manifest/sandbox/final-export',{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({revision:requestedRevision})});
+    if(j.revision!==requestedRevision||revision!==requestedRevision||
+       dirty||editGeneration!==requestedGeneration){
+      // 요청 뒤 revision이 바뀌거나 미저장 입력이 생긴 지연 응답은
+      // 노출하지 않는다(서버 revision이 같아도 마찬가지다).
+      hideFinalLinks('export 응답이 도착하는 동안 revision 또는 '+
+        '미저장 편집이 바뀌어 최종본 링크를 숨겼습니다. '+
+        '저장 후 다시 export하세요.');
+      throw new Error('최종 MP4 revision 불일치: 응답 '+j.revision+
+        ', 요청 '+requestedRevision+', 현재 '+revision+
+        ', 미저장 편집 '+(dirty?'있음':'없음'));
+    }
+    if(!showFinalLinks({revision:j.revision,
+        final_file:j.final_file,raw_file:j.raw_file,
+        final_sha256:j.final_sha256,raw_sha256:j.raw_sha256,
+        final_measured:j.loudness&&j.loudness.final_measured})){
+      throw new Error('최종 MP4 링크 정보가 revision/SHA와 맞지 않습니다');
+    }
+    show(j);
+  }catch(e){show('오류: '+e.message)}
+  finally{button.disabled=false}
+}
 load();
 </script></body></html>
