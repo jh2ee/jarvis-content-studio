@@ -1,0 +1,8 @@
+{
+  "before": {"file": "out/hf-before.mp4", "sha256": "aa3b99eda3defc8be69e1c18e145b707ebfa6e71c7f8b38ca71d36a36b07c31b", "width": 1080, "height": 1920, "fps": 30, "frames": 540, "duration_sec": 18.0, "video_codec": "h264", "audio_codec": "aac 48kHz stereo", "integrated_lufs": -10.95, "true_peak_dbtp": -10.01},
+  "after": {"file": "out/hf-after.mp4", "sha256": "52d552e570eb6713729ae8233bf01e59361b25d02b6e36a38c1d726ce06178c6", "width": 1080, "height": 1920, "fps": 30, "frames": 540, "duration_sec": 18.0, "video_codec": "h264", "audio_codec": "aac 48kHz stereo", "integrated_lufs": -10.95, "true_peak_dbtp": -10.01},
+  "frame_psnr_db_before_vs_after": {"3.0": "inf (identical)", "6.15": 13.49, "9.0": 21.29, "15.0": 24.82, "17.5": 19.81},
+  "caption_last_cue": {"before": "16500-18000ms", "after": "16500-17900ms"},
+  "media_missing_warnings": 0,
+  "note": "dissolve is fade-in, not overlap crossfade; loudness measured -10.95 LUFS, not -14 target"
+}

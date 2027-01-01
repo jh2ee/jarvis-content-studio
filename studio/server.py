@@ -12,9 +12,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
 if __package__:
-    from . import agent_edit, local_agent, reel_export
+    from . import agent_edit, local_agent, manifest_sandbox, reel_export
 else:
-    import agent_edit, local_agent, reel_export
+    import agent_edit, local_agent, manifest_sandbox, reel_export
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 AGENT = os.path.dirname(ROOT)
@@ -525,6 +525,10 @@ def agent_draft(body):
             "suggested_name": "agent-reel-" + time.strftime("%m%d-%H%M")}
 
 
+def _manifest_sandbox():
+    return manifest_sandbox.ManifestSandbox()
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -603,6 +607,36 @@ class H(BaseHTTPRequestHandler):
             return self.send_file(os.path.join(ROOT, "index.html"))
         if path == "/editor":
             return self.send_file(os.path.join(ROOT, "editor.html"))
+        if path == "/manifest-editor":
+            return self.send_file(os.path.join(ROOT, "manifest.html"))
+        if path == "/api/manifest/sandbox":
+            try:
+                return self.send_json(_manifest_sandbox().current())
+            except manifest_sandbox.SandboxError as e:
+                return self.send_json({"error": str(e)}, e.status)
+        if path.startswith("/manifest-preview/"):
+            # revision별 불변 경로만 제공한다. index.html은 기록된
+            # 해시와 일치할 때만, 자산은 해당 revision 폴더 안에서만
+            # (safe_join) 제공한다.
+            rel = path[len("/manifest-preview/"):]
+            revision, _, rest = rel.partition("/")
+            sb = _manifest_sandbox()
+            try:
+                index = sb.verify_preview(revision)
+            except manifest_sandbox.SandboxError as e:
+                return self.send_json({"error": str(e)}, e.status)
+            if rest in ("", "index.html"):
+                return self.send_file(str(index))
+            return self.send_file(safe_join(
+                str(sb.preview_dir / revision), rest))
+        if path.startswith("/manifest-final/"):
+            # 최종/원본 MP4는 loudness sidecar 해시와 일치할 때만 제공한다.
+            name = path[len("/manifest-final/"):]
+            try:
+                return self.send_file(
+                    str(_manifest_sandbox().verify_final_file(name)))
+            except manifest_sandbox.SandboxError as e:
+                return self.send_json({"error": str(e)}, e.status)
         if path == "/api/agent/local-status":
             return self.send_json({"cli_found": local_agent.available()})
         if path == "/api/health":
@@ -703,6 +737,12 @@ class H(BaseHTTPRequestHandler):
         body = self.mutation(2 * 1024 * 1024)
         if body is None:
             return
+        if path == "/api/manifest/sandbox":
+            try:
+                return self.send_json(_manifest_sandbox().save(
+                    body.get("manifest"), body.get("base_revision")))
+            except manifest_sandbox.SandboxError as e:
+                return self.send_json({"error": str(e)}, e.status)
         m = re.fullmatch(r"/api/(cards|reels)/([\w.-]+)/manuscript", path)
         if not m or m[2] in (".", "..") or (m[1] == "cards" and not re.fullmatch(r"[\w-]+", m[2])):
             return self.send_json({"error": "not found"}, 404)
@@ -769,6 +809,29 @@ class H(BaseHTTPRequestHandler):
         body = self.mutation(limit)
         if body is None:
             return
+        m = re.fullmatch(
+            r"/api/manifest/sandbox/(preview|undo|redo|export|final-export)",
+            path)
+        if m:
+            sb = _manifest_sandbox()
+            try:
+                if m.group(1) in ("undo", "redo"):
+                    return self.send_json(
+                        getattr(sb, m.group(1))(body.get("base_revision")))
+                method = "final_export" if m.group(1) == "final-export" \
+                    else m.group(1)
+                result = getattr(sb, method)(body.get("revision"))
+                if m.group(1) == "preview":
+                    result["preview_url"] = \
+                        "/manifest-preview/" + result["preview_path"]
+                if m.group(1) == "final-export":
+                    result["final_url"] = \
+                        "/manifest-final/" + result["final_file"]
+                    result["raw_url"] = \
+                        "/manifest-final/" + result["raw_file"]
+                return self.send_json(result)
+            except manifest_sandbox.SandboxError as e:
+                return self.send_json({"error": str(e)}, e.status)
         if path == "/api/tools/import-image":
             try:
                 return self.send_json(agent_edit.import_image(REELS, body.get("data")))

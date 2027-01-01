@@ -1,0 +1,118 @@
+{
+  "revision": "rev-verify-v9-0002",
+  "unique_caption_marker": "V9-E2E9",
+  "chain": {
+    "manifest_file": "manifest-v9-e2e.json",
+    "manifest_sha256": "6ee2563f0e371a2215948b17f57d219389ede0a8dd20b20819c40a3b8484e3d1",
+    "index_html_sha256": "07438f20b7b4fe0e7bfffb5cfc210e81482507c709c02e3b525e9a301a57e166",
+    "raw_file": "hf-v9-e2e-raw.mp4",
+    "raw_sha256": "f1e7dc005f8d49cda2e9653d71d43107aa8e3395c6b40b17ca0f91f28b379546",
+    "raw_size_bytes": 208989,
+    "final_file": "hf-v9-e2e-final.mp4",
+    "final_sha256": "1f4753e4125496747b498a07ffc995842c946c36c70c7078e17ede3dc284f290",
+    "final_size_bytes": 203978,
+    "sidecar_manifest_sha256": "6ee2563f0e371a2215948b17f57d219389ede0a8dd20b20819c40a3b8484e3d1",
+    "sidecar_raw_sha256": "f1e7dc005f8d49cda2e9653d71d43107aa8e3395c6b40b17ca0f91f28b379546",
+    "sidecar_final_sha256": "1f4753e4125496747b498a07ffc995842c946c36c70c7078e17ede3dc284f290"
+  },
+  "render": "hyperframes@0.10.84 render --quality looks (fresh render from adapter-built hf-project)",
+  "export": "adapter CLI --export-expected-raw-sha256 <raw sha> ; loudnorm 2-pass, video stream copy",
+  "loudness": {
+    "raw_lufs": -10.95,
+    "raw_tp": -10.01,
+    "final_lufs": -13.95,
+    "final_tp": -12.96,
+    "verdict": "PASS"
+  },
+  "frames_from_final": {
+    "2.9": {
+      "sha256": "a0239264917da9e2b1d0549803f941e34a3bdd8282d776e800530d1fee2bacba",
+      "top_center_rgb": [
+        253,
+        23,
+        0
+      ],
+      "top_avg_rgb": [
+        253.0,
+        23.0,
+        0.0
+      ],
+      "caption_white_bbox": {
+        "x_min": 472,
+        "x_max": 608,
+        "y_min": 1456,
+        "y_max": 1507,
+        "white_px": 4721,
+        "margin_left": 472,
+        "margin_right": 471,
+        "margin_bottom": 412,
+        "margin_top": 1456
+      }
+    },
+    "3.5": {
+      "sha256": "1c5742a10da5680c466e015765f7b71a83d22edbfc284eac63f2a8f4f643c533",
+      "top_center_rgb": [
+        125,
+        12,
+        62
+      ],
+      "top_avg_rgb": [
+        125.0,
+        12.0,
+        62.0
+      ],
+      "caption_white_bbox": null
+    },
+    "4.5": {
+      "sha256": "5f33baff24b89fddb3cee15b08e1a0a332c6903f19b52501b5b67e575ef54e6b",
+      "top_center_rgb": [
+        0,
+        4,
+        124
+      ],
+      "top_avg_rgb": [
+        0.0,
+        4.0,
+        124.0
+      ],
+      "caption_white_bbox": {
+        "x_min": 108,
+        "x_max": 967,
+        "y_min": 1188,
+        "y_max": 1513,
+        "white_px": 69988,
+        "margin_left": 108,
+        "margin_right": 112,
+        "margin_bottom": 406,
+        "margin_top": 1188
+      }
+    }
+  },
+  "interpretation": {
+    "2.9s_top_rgb": [
+      253,
+      23,
+      0
+    ],
+    "3.5s_top_rgb": [
+      125,
+      12,
+      62
+    ],
+    "4.5s_top_rgb": [
+      0,
+      4,
+      124
+    ],
+    "transition": "midpoint = outgoing red at opacity 0.5 over incoming blue at opacity 0.5 over black; post-transition blue stays halved (non-opaque incoming preserved)",
+    "caption_4.5s": "white bbox x108..967 y1188..1513; margins left108 right112 bottom406 top1188 (side>=90, bottom>=360)"
+  },
+  "tests": "python3 -m unittest test_hyperframes_adapter -> 26 tests OK",
+  "adapter_sha256": "0a78c6387aaddfbf627c7c5d2082b8219e86471792ec0499fc4fbc07025ad4ad",
+  "test_sha256": "3e599e51c797eae971ab19731bffdb02d176788e0928a01e60835bd860d378ac",
+  "unverified": [
+    "forced-kill/concurrent recovery",
+    "Mac real device",
+    "publish gate"
+  ]
+}

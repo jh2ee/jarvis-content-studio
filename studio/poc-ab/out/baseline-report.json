@@ -1,0 +1,27 @@
+{
+  "input_manifest_sha256": "fab26257d7696d25c2d5280d995c0d8ae013619c0cc6b1be441db36dec589a9b",
+  "rev_poc_0002_sha256": "cba70ef73705e4d6a280ef524ea0b9970126e875745c36e6064f7b1288165cba",
+  "rev_poc_0003_sha256": "770a842b3916b5af07b26f1794b48195cea3b558f46f5fe0ca1464e89003a73f",
+  "reopen_canonical_diff_zero": true,
+  "assets": {
+    "top-screen": "930b7abace6b69eee45a33cbdb63cc0efbefdeb397e9a2d35a3daf81263edd9e",
+    "c3-presenter": "3512d7195e407dd572000f860d02e798964b5eaaade42bc615338d482a33b183",
+    "c4-voice": "beacf6a6c8aca1ee77052cc85d51d5020772cec39dec2919f2c3678cf3f859a8",
+    "c3-lipsync-output": "9e42bce9c7e22738e2b50e07f85d2727d437a3d6ed9703e1f684daee6ce9a3a7"
+  },
+  "baseline_output": "out/baseline-18s.mp4",
+  "baseline_output_sha256": "24006289a2dfc544fc50cc3bd6bd9068cd74ec806f81740ec79b746b8a5eda4b",
+  "video": {
+    "codec_name": "h264",
+    "width": 1080,
+    "height": 1920,
+    "avg_frame_rate": "30/1"
+  },
+  "duration_sec": 18.0,
+  "approvals": {
+    "ai_label": "pending",
+    "asset_rights": "pending",
+    "publish": "pending"
+  },
+  "note": "baseline(FFmpeg 대조군)이며 A/B 결과 아님. 게시 경로 미개방."
+}

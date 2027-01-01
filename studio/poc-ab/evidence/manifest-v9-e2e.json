@@ -1,0 +1,259 @@
+{
+  "approvals": {
+    "ai_label": "pending",
+    "asset_rights": "pending",
+    "publish": "pending"
+  },
+  "assets": [
+    {
+      "duration_ms": 4000,
+      "id": "dummy-red",
+      "kind": "video",
+      "origin": "assets/verify-v9/red.mp4",
+      "provenance": "illustrative",
+      "rights_status": "unverified",
+      "sha256": "57c6b5f0c6d51c8fed0dd05b9d278086367ac0b3c24652860487646d6de324ab"
+    },
+    {
+      "duration_ms": 3000,
+      "id": "dummy-blue",
+      "kind": "video",
+      "origin": "assets/verify-v9/blue.mp4",
+      "provenance": "illustrative",
+      "rights_status": "unverified",
+      "sha256": "59110043cdb8ae6c7aaf58aefa3c0cdbb9fdad78fad5208c56ea7bbd848ee639"
+    },
+    {
+      "duration_ms": 6000,
+      "id": "dummy-presenter",
+      "kind": "i2v",
+      "origin": "assets/verify-v9/presenter.mp4",
+      "provenance": "illustrative",
+      "rights_status": "unverified",
+      "sha256": "2707d55921df24975a01402bf914e19d517d1b19c38d28caae3cb88e37e635a6"
+    },
+    {
+      "duration_ms": 6000,
+      "id": "dummy-lipsync",
+      "kind": "video",
+      "origin": "assets/verify-v9/lipsync.mp4",
+      "provenance": "illustrative",
+      "rights_status": "unverified",
+      "sha256": "065ef37e511dfc4c06e15270c118c9eb8c67ab151bf1e9fe57fc325bb685b3cc"
+    },
+    {
+      "duration_ms": 18000,
+      "id": "c4-voice",
+      "kind": "audio",
+      "origin": "assets/c4-voice.wav",
+      "provenance": "illustrative",
+      "rights_status": "unverified",
+      "sha256": "beacf6a6c8aca1ee77052cc85d51d5020772cec39dec2919f2c3678cf3f859a8"
+    }
+  ],
+  "audio": {
+    "music_asset_id": null,
+    "music_duck_db": 20,
+    "target_lufs": -14,
+    "tracks": [
+      {
+        "asset_id": "c4-voice",
+        "gain_db": 0,
+        "id": "voice-main",
+        "role": "voice",
+        "source_end_ms": 6000,
+        "source_start_ms": 0,
+        "timeline_end_ms": 6000,
+        "timeline_start_ms": 0
+      }
+    ],
+    "true_peak_dbtp_max": -1.0,
+    "tts": {
+      "provider": "fixture",
+      "script": "fixture 대사",
+      "voice": "C4"
+    },
+    "voice_asset_id": "c4-voice"
+  },
+  "canvas": {
+    "fps": {
+      "denominator": 1,
+      "numerator": 30
+    },
+    "height": 1920,
+    "width": 1080
+  },
+  "captions": [
+    {
+      "end_ms": 3000,
+      "id": "c1",
+      "start_ms": 0,
+      "style": "S3-karaoke",
+      "text": "RED",
+      "words": [
+        {
+          "end_ms": 3000,
+          "start_ms": 0,
+          "text": "RED"
+        }
+      ]
+    },
+    {
+      "end_ms": 6000,
+      "id": "c2",
+      "start_ms": 4000,
+      "style": "S3-karaoke",
+      "text": "V9-E2E9 긴자막안전영역검증문장입니다좌우여백과하단여백을실제프레임에서확인합니다",
+      "words": [
+        {
+          "end_ms": 6000,
+          "start_ms": 4000,
+          "text": "V9-E2E9 긴자막안전영역검증문장입니다좌우여백과하단여백을실제프레임에서확인합니다"
+        }
+      ]
+    }
+  ],
+  "creator": {
+    "character_id": "C3",
+    "lip_sync_output_asset_id": "dummy-lipsync",
+    "presenter_asset_id": "dummy-presenter",
+    "voice_asset_id": "c4-voice",
+    "voice_id": "C4"
+  },
+  "project": {
+    "account": "@example",
+    "format": "two_split_creator",
+    "id": "verify-v9",
+    "title": "V9 dummy transition caption pipeline verification"
+  },
+  "qa_evidence": {
+    "commands": [],
+    "cost_usd": null,
+    "failure_log_path": null,
+    "measurements": [],
+    "report_path": null,
+    "tool_versions": {}
+  },
+  "qc": {
+    "ffmpeg_checks": [
+      "loudness",
+      "silence",
+      "resolution",
+      "codec"
+    ],
+    "lip_sync": {
+      "manual_review_max_ms": 120,
+      "pass_max_ms": 80
+    }
+  },
+  "revision": {
+    "author": "muse",
+    "created_at": "2026-12-31T17:34:38+09:00",
+    "id": "rev-verify-v9-0002",
+    "parent_id": "rev-verify-v9-0001"
+  },
+  "scenes": [
+    {
+      "id": "s1",
+      "timeline_end_ms": 3000,
+      "timeline_start_ms": 0,
+      "tracks": [
+        {
+          "asset_id": "dummy-red",
+          "fit": "cover",
+          "id": "s1-top",
+          "keyframes": [],
+          "placement": {
+            "height": 960,
+            "width": 1080,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "role": "top",
+          "source_end_ms": 3000,
+          "source_start_ms": 0,
+          "transition_in": {
+            "duration_ms": 0,
+            "type": "cut"
+          }
+        },
+        {
+          "asset_id": "dummy-presenter",
+          "fit": "cover",
+          "id": "s1-bottom",
+          "keyframes": [],
+          "placement": {
+            "height": 960,
+            "width": 1080,
+            "x": 0,
+            "y": 960,
+            "z": 1
+          },
+          "role": "bottom_creator",
+          "source_end_ms": 3000,
+          "source_start_ms": 0,
+          "transition_in": {
+            "duration_ms": 0,
+            "type": "cut"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s2",
+      "timeline_end_ms": 6000,
+      "timeline_start_ms": 3000,
+      "tracks": [
+        {
+          "asset_id": "dummy-blue",
+          "fit": "cover",
+          "id": "s2-top",
+          "keyframes": [
+            {
+              "at_ms": 0,
+              "interpolation": "hold",
+              "property": "opacity",
+              "value": 0.5
+            }
+          ],
+          "placement": {
+            "height": 960,
+            "width": 1080,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "role": "top",
+          "source_end_ms": 3000,
+          "source_start_ms": 0,
+          "transition_in": {
+            "duration_ms": 1000,
+            "type": "dissolve"
+          }
+        },
+        {
+          "asset_id": "dummy-presenter",
+          "fit": "cover",
+          "id": "s2-bottom",
+          "keyframes": [],
+          "placement": {
+            "height": 960,
+            "width": 1080,
+            "x": 0,
+            "y": 960,
+            "z": 1
+          },
+          "role": "bottom_creator",
+          "source_end_ms": 6000,
+          "source_start_ms": 3000,
+          "transition_in": {
+            "duration_ms": 0,
+            "type": "cut"
+          }
+        }
+      ]
+    }
+  ],
+  "schema_version": "0.1.0"
+}

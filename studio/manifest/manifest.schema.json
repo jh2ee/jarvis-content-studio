@@ -1,0 +1,750 @@
+{
+  "$id": "manifest.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "approvals": {
+      "additionalProperties": false,
+      "properties": {
+        "ai_label": {
+          "enum": [
+            "pending",
+            "approved",
+            "blocked"
+          ]
+        },
+        "asset_rights": {
+          "enum": [
+            "pending",
+            "approved",
+            "blocked"
+          ]
+        },
+        "publish": {
+          "enum": [
+            "pending",
+            "approved",
+            "blocked"
+          ]
+        }
+      },
+      "required": [
+        "asset_rights",
+        "ai_label",
+        "publish"
+      ],
+      "type": "object"
+    },
+    "assets": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_ms": {
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "video",
+              "image",
+              "audio",
+              "hyperframes",
+              "t2v",
+              "i2v"
+            ]
+          },
+          "origin": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "provenance": {
+            "enum": [
+              "real_capture",
+              "real_footage",
+              "ai_generated",
+              "illustrative",
+              "fixture"
+            ]
+          },
+          "rights_status": {
+            "enum": [
+              "cleared",
+              "unverified",
+              "blocked"
+            ]
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "sha256",
+          "origin",
+          "provenance",
+          "rights_status",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "audio": {
+      "additionalProperties": false,
+      "properties": {
+        "music_asset_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "music_duck_db": {
+          "maximum": 30,
+          "minimum": 0,
+          "type": "number"
+        },
+        "target_lufs": {
+          "const": -14,
+          "type": "number"
+        },
+        "tracks": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "asset_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "gain_db": {
+                "maximum": 12,
+                "minimum": -60,
+                "type": "number"
+              },
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "role": {
+                "enum": [
+                  "voice",
+                  "music"
+                ]
+              },
+              "source_end_ms": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "source_start_ms": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "timeline_end_ms": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "timeline_start_ms": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "asset_id",
+              "role",
+              "timeline_start_ms",
+              "timeline_end_ms",
+              "source_start_ms",
+              "source_end_ms",
+              "gain_db"
+            ],
+            "type": "object"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "true_peak_dbtp_max": {
+          "maximum": -1.0,
+          "minimum": -3.0,
+          "type": "number"
+        },
+        "tts": {
+          "additionalProperties": false,
+          "properties": {
+            "provider": {
+              "type": "string"
+            },
+            "script": {
+              "type": "string"
+            },
+            "voice": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "provider",
+            "voice",
+            "script"
+          ],
+          "type": "object"
+        },
+        "voice_asset_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "voice_asset_id",
+        "tts",
+        "target_lufs",
+        "true_peak_dbtp_max",
+        "tracks"
+      ],
+      "type": "object"
+    },
+    "canvas": {
+      "additionalProperties": false,
+      "properties": {
+        "fps": {
+          "additionalProperties": false,
+          "properties": {
+            "denominator": {
+              "maximum": 1001,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "numerator": {
+              "maximum": 60000,
+              "minimum": 24,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "numerator",
+            "denominator"
+          ],
+          "type": "object"
+        },
+        "height": {
+          "maximum": 3840,
+          "minimum": 1280,
+          "type": "integer"
+        },
+        "width": {
+          "maximum": 2160,
+          "minimum": 720,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "fps"
+      ],
+      "type": "object"
+    },
+    "captions": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "end_ms": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "start_ms": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "style": {
+            "enum": [
+              "S3-karaoke"
+            ]
+          },
+          "text": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "words": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "end_ms": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "start_ms": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "text": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "start_ms",
+                "end_ms",
+                "text"
+              ],
+              "type": "object"
+            },
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "start_ms",
+          "end_ms",
+          "text",
+          "style",
+          "words"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "creator": {
+      "additionalProperties": false,
+      "properties": {
+        "character_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "lip_sync_output_asset_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "presenter_asset_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "voice_asset_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "voice_id": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "character_id",
+        "voice_id",
+        "presenter_asset_id",
+        "voice_asset_id",
+        "lip_sync_output_asset_id"
+      ],
+      "type": "object"
+    },
+    "project": {
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "two_split_creator",
+            "full_screen"
+          ]
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "account",
+        "format"
+      ],
+      "type": "object"
+    },
+    "qa_evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "commands": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cost_usd": {
+          "minimum": 0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "failure_log_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "measurements": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "confidence": {
+                "maximum": 1,
+                "minimum": 0,
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "end_ms": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "eval_fps": {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "evidence_timecode": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "manual_verdict": {
+                "enum": [
+                  "pass",
+                  "manual_review",
+                  "fail",
+                  "pending"
+                ]
+              },
+              "offset_frames": {
+                "type": "number"
+              },
+              "offset_ms": {
+                "type": "number"
+              },
+              "start_ms": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "clip_id",
+              "start_ms",
+              "end_ms",
+              "eval_fps",
+              "offset_frames",
+              "offset_ms",
+              "confidence",
+              "manual_verdict",
+              "evidence_timecode"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "report_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_versions": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "report_path",
+        "measurements",
+        "tool_versions",
+        "commands",
+        "cost_usd",
+        "failure_log_path"
+      ],
+      "type": "object"
+    },
+    "qc": {
+      "additionalProperties": false,
+      "properties": {
+        "ffmpeg_checks": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "lip_sync": {
+          "additionalProperties": false,
+          "properties": {
+            "manual_review_max_ms": {
+              "const": 120,
+              "type": "integer"
+            },
+            "pass_max_ms": {
+              "const": 80,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pass_max_ms",
+            "manual_review_max_ms"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "ffmpeg_checks",
+        "lip_sync"
+      ],
+      "type": "object"
+    },
+    "revision": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "parent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "parent_id",
+        "created_at",
+        "author"
+      ],
+      "type": "object"
+    },
+    "scenes": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "timeline_end_ms": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "timeline_start_ms": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tracks": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "asset_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "fit": {
+                  "enum": [
+                    "cover",
+                    "contain",
+                    "fill"
+                  ]
+                },
+                "id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "keyframes": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "at_ms": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "interpolation": {
+                        "enum": [
+                          "hold",
+                          "linear",
+                          "ease_in_out"
+                        ]
+                      },
+                      "property": {
+                        "enum": [
+                          "opacity",
+                          "scale",
+                          "x",
+                          "y",
+                          "rotation_deg"
+                        ]
+                      },
+                      "value": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "at_ms",
+                      "property",
+                      "value",
+                      "interpolation"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "placement": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "height": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "width": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "x": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "y": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "z": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "width",
+                    "height",
+                    "z"
+                  ],
+                  "type": "object"
+                },
+                "role": {
+                  "enum": [
+                    "top",
+                    "bottom_creator",
+                    "full",
+                    "overlay"
+                  ]
+                },
+                "source_end_ms": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "source_start_ms": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "transition_in": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "duration_ms": {
+                      "maximum": 1000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": {
+                      "enum": [
+                        "cut",
+                        "dissolve",
+                        "fade"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "duration_ms"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "id",
+                "role",
+                "asset_id",
+                "source_start_ms",
+                "source_end_ms",
+                "placement",
+                "fit",
+                "transition_in"
+              ],
+              "type": "object"
+            },
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "timeline_start_ms",
+          "timeline_end_ms",
+          "tracks"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "schema_version": {
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "project",
+    "canvas",
+    "revision",
+    "assets",
+    "scenes",
+    "captions",
+    "audio",
+    "qc",
+    "approvals",
+    "creator",
+    "qa_evidence"
+  ],
+  "title": "Reels platform project manifest",
+  "type": "object"
+}
